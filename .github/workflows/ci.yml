@@ -1,0 +1,38 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Update stable Rust toolchain
+        run: |
+          rustup update stable --no-self-update
+          rustup default stable
+          rustup component add clippy rustfmt
+          rustup target add aarch64-unknown-none-softfloat x86_64-unknown-none
+      - name: Format check
+        run: cargo fmt --all -- --check
+      - name: Release metadata check
+        run: python3 .github/check-release.py
+      - name: Clippy
+        run: cargo clippy --workspace --locked --all-targets -- -D warnings
+      - name: Test workspace
+        run: cargo test --workspace --locked
+      - name: Check freestanding no_std targets
+        run: |
+          cargo check --workspace --locked --lib --target aarch64-unknown-none-softfloat
+          cargo check --workspace --locked --lib --target x86_64-unknown-none
