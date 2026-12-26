@@ -333,3 +333,32 @@ fn small_polls_do_not_starve_senders_or_hide_full_datagram_queues() {
     assert_eq!(link.tx.len(), 1);
     assert_eq!(link.rx.len(), 9);
 }
+
+#[test]
+fn raw_empty_queue_exception_is_opt_in_and_peek_does_not_release_credit() {
+    use trames_tcpip_core::wire::ip::{IpHeader, UDP};
+    for (a, b) in pairs() {
+        let header = IpHeader::new(a.ip(), b.ip(), UDP);
+        let mut packet = vec![0; header.size() + 32];
+        header.emit(&mut packet, 32).unwrap();
+        let mut sink = raw::Socket::new(a.is_ipv6(), UDP, 2, packet.len() - 1);
+        assert!(!sink.enqueue_ip_packet(&packet, 1, 2));
+        sink.set_allow_oversized_receive(true);
+        assert!(sink.enqueue_ip_packet(&packet, 7, 8));
+        let (m, bytes) = sink.peek_with_metadata().unwrap();
+        assert_eq!(
+            (m.interface, m.received_ns, bytes),
+            (7, 8, packet.as_slice())
+        );
+        assert_eq!(sink.recv_queue(), packet.len());
+        assert!(!sink.enqueue_ip_packet(&packet, 3, 4));
+        assert_eq!(sink.recv_with_metadata().unwrap().1, packet);
+        assert_eq!(sink.recv_queue(), 0);
+        assert!(sink.enqueue_ip_packet(&packet, 3, 4));
+        sink.resize_owned_buffer(true, 2, 0);
+        assert_eq!(sink.recv_with_metadata().unwrap().1, packet);
+        assert!(!sink.enqueue_ip_packet(&packet, 1, 2));
+        sink.resize_owned_buffer(true, 0, 1);
+        assert!(!sink.enqueue_ip_packet(&packet, 1, 2));
+    }
+}

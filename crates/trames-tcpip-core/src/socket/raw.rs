@@ -31,6 +31,7 @@ pub struct Socket {
     rx: PacketQueue<Metadata>,
     tx: PacketQueue<u32>,
     mark: u32,
+    allow_oversized_receive: bool,
     filter: u32,
     filter_v6: [u8; 32],
     pub(crate) errors: Option<Arc<dyn ErrorReceiver>>,
@@ -43,6 +44,7 @@ impl Socket {
             rx: PacketQueue::new(packets, bytes),
             tx: PacketQueue::new(packets, bytes),
             mark: 0,
+            allow_oversized_receive: false,
             filter: 0,
             filter_v6: [0; 32],
             errors: None,
@@ -54,6 +56,11 @@ impl Socket {
         } else {
             self.tx.resize(packets, bytes)
         }
+    }
+    /// Permit a single complete IP packet to exceed the byte limit of an
+    /// empty nonzero queue. All headers remain charged until consumption.
+    pub fn set_allow_oversized_receive(&mut self, enabled: bool) {
+        self.allow_oversized_receive = enabled;
     }
     pub fn observe_errors(&mut self, observer: Arc<dyn ErrorReceiver>) {
         self.errors = Some(observer)
@@ -97,14 +104,19 @@ impl Socket {
             }
         }
         self.rx
-            .push(
+            .push_datagram(
                 Metadata {
                     interface,
                     received_ns,
                 },
                 &data[..packet.prefix.len() + packet.payload.len()],
+                self.allow_oversized_receive,
             )
             .is_ok()
+    }
+    /// Borrow the oldest IP packet without releasing its receive budget.
+    pub fn peek_with_metadata(&self) -> Result<(Metadata, &[u8])> {
+        self.rx.peek().map(|(meta, bytes)| (*meta, bytes))
     }
     pub fn recv_with_metadata(&mut self) -> Result<(Metadata, Vec<u8>)> {
         self.rx.dequeue()
