@@ -3,6 +3,7 @@ mod congestion;
 mod input;
 mod output;
 mod receive;
+mod sack;
 use super::{Binding, ReceiveFilter};
 use crate::{
     device::PacketMeta,
@@ -59,6 +60,7 @@ struct Transmit {
     last_window: Option<(u32, u32)>,
     dup: u8,
     recovery: Option<u32>,
+    scoreboard: sack::Scoreboard,
     resend: bool,
     rto: Option<Instant>,
     blocked: Option<Instant>,
@@ -211,7 +213,9 @@ impl Socket {
     }
     pub fn listen(&mut self, local: impl Into<Binding>) -> Result<()> {
         let b = local.into();
-        if b.port == 0 || !(self.state == State::Closed || self.is_listening() && self.binding == b)
+        if b.port == 0
+            || self.local.is_some()
+            || !(self.state == State::Closed || self.is_listening() && self.binding == b)
         {
             return Err(Error::Invalid);
         }
@@ -284,7 +288,6 @@ impl Socket {
             .or_else(|| cx.source_for(remote.ip()))
             .ok_or(Error::Invalid)?;
         if local.port == 0
-            || remote.port() == 0
             || remote.ip().is_unspecified()
             || remote.ip().is_multicast()
             || remote.is_ipv4() != addr.is_ipv4()
@@ -304,6 +307,9 @@ impl Socket {
         cx.counters.active_opens += 1;
         Ok(())
     }
+    pub(crate) fn awaiting_syn(&self, seq: u32) -> bool {
+        self.state == State::SynSent && self.tx.una == seq.wrapping_add(1)
+    }
     pub fn fail_unresolved_syn(
         &mut self,
         cx: &mut Context,
@@ -311,11 +317,7 @@ impl Socket {
         remote: SocketAddr,
         seq: u32,
     ) -> bool {
-        if self.state != State::SynSent
-            || self.local != Some(local)
-            || self.peer != Some(remote)
-            || self.tx.una != seq.wrapping_add(1)
-        {
+        if !self.awaiting_syn(seq) || self.local != Some(local) || self.peer != Some(remote) {
             return false;
         }
         self.fail(cx, Failure::HostUnreachable);

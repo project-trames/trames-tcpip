@@ -62,6 +62,9 @@ impl IpCidr {
 pub struct Config {
     pub receive_clock: fn() -> u64,
     pub random_seed: u64,
+    /// Lower bound after an RTT sample. Controlled local links can opt into
+    /// a shorter timer than the general-purpose default.
+    pub tcp_min_rto: core::time::Duration,
     pub reassembly_bytes: usize,
     /// Maximum device operations per poll, including memory loopbacks.
     pub batch: usize,
@@ -71,6 +74,7 @@ impl Default for Config {
         Self {
             receive_clock: || 0,
             random_seed: 0,
+            tcp_min_rto: core::time::Duration::from_millis(200),
             reassembly_bytes: 4 * 1024 * 1024,
             batch: 256,
         }
@@ -141,6 +145,7 @@ pub struct Interface {
     reassembly: fragment::Reassembly,
     serial: u32,
     more: bool,
+    prefer_output: bool,
 }
 impl Interface {
     pub fn new(config: Config, now: Instant) -> Self {
@@ -164,6 +169,7 @@ impl Interface {
             serial,
             reassembly: fragment::Reassembly::default(),
             more: false,
+            prefer_output: false,
         }
     }
     pub fn tcp_sack(&self) -> bool {
@@ -183,6 +189,28 @@ impl Interface {
     }
     pub fn update_ip_addrs(&mut self, f: impl FnOnce(&mut Vec<IpCidr>)) {
         f(&mut self.cx.addresses);
+    }
+    /// Retire only the active open named by the failed neighbor probe.
+    pub fn fail_unresolved_syn(
+        &mut self,
+        sockets: &mut SocketSet<'_>,
+        local: SocketAddr,
+        peer: SocketAddr,
+        sequence: u32,
+    ) -> bool {
+        sockets.reconcile(self.cx.now);
+        let handle = sockets
+            .candidates(table::Key::Stream(local, peer))
+            .find(|&h| {
+                sockets
+                    .get::<crate::socket::tcp::Socket>(h)
+                    .awaiting_syn(sequence)
+            });
+        handle.is_some_and(|h| {
+            sockets
+                .get_mut::<crate::socket::tcp::Socket>(h)
+                .fail_unresolved_syn(&mut self.cx, local, peer, sequence)
+        })
     }
     pub fn transport_counters(&self) -> TransportCounters {
         self.cx.counters
@@ -226,6 +254,8 @@ impl Interface {
         let limit = self.cx.config.batch.max(1);
         self.more = false;
         sockets.reconcile(now);
+        // Alternate eligible egress with ingress. A perpetual receive
+        // stream must not starve ACKs, retransmissions or another writer.
         for _ in 0..limit {
             if let Some((bytes, meta)) = self.retry.take() {
                 match device.transmit(bytes, meta) {
@@ -246,7 +276,13 @@ impl Interface {
                 self.retry = Some((p, meta));
                 continue;
             }
-            let output = if let Some((p, meta)) = device.receive() {
+            let incoming = if self.prefer_output && sockets.deadline().is_some_and(|at| at <= now) {
+                None
+            } else {
+                device.receive()
+            };
+            self.prefer_output = incoming.is_some();
+            let output = if let Some((p, meta)) = incoming {
                 progress.received += 1;
                 self.input(sockets, p, meta)
             } else if let Some((_handle, s)) = sockets.pop_due(now) {
@@ -275,7 +311,7 @@ impl Interface {
             };
             sockets.reconcile(now);
             if let Some((packet, meta)) = output {
-                if packet.len() > device.mtu() && !meta.route_admits_jumbo {
+                if packet.len() > device.mtu() && !device.fragments_at_egress() {
                     self.serial = self.serial.wrapping_add(1);
                     self.fragments =
                         fragment::Transmit::new(packet, meta, device.mtu(), self.serial);

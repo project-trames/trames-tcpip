@@ -224,7 +224,7 @@ impl Interface {
         use crate::socket::tcp;
         use transport::{ACK, RST, SYN, Tcp};
         let h = p.header;
-        if !transport::valid_checksum(h.source, h.destination, ip::TCP, p.payload) {
+        if crate::wire::checksum::transport(h.source, h.destination, ip::TCP, p.payload) != Ok(0) {
             return None;
         }
         let seg = Tcp::parse(p.payload).ok()?;
@@ -238,13 +238,7 @@ impl Interface {
         let local = SocketAddr::new(h.destination, seg.dst_port);
         let peer = SocketAddr::new(h.source, seg.src_port);
         self.cx.counters.in_segs += 1;
-        let mut owner = sockets
-            .candidates(Key::Stream(local, peer))
-            .find(|&handle| {
-                sockets
-                    .get::<tcp::Socket>(handle)
-                    .accepts_device(meta.ingress_index)
-            });
+        let mut owner = sockets.stream(local, peer, meta.ingress_index);
         if owner.is_none() && seg.has(SYN) && !seg.has(ACK | RST) {
             // Include occupied backlog slots in ranking so a saturated
             // device-specific listener never leaks SYNs to a wildcard bind.

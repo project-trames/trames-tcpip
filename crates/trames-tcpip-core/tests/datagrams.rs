@@ -144,7 +144,11 @@ fn idle_endpoint_population_does_not_generate_protocol_turns() {
     let h = set.add(stale);
     assert_eq!(network.poll_at(NOW, &mut set), Some(NOW));
     set.remove(h);
-    assert_eq!(set.add(udp(a)), h);
+    let fresh = set.add(udp(a));
+    assert_ne!(fresh, h);
+    assert!(set.contains(fresh));
+    assert!(!set.contains(h));
+    assert_eq!(set.len(), 10_001);
     assert_eq!(network.poll_at(NOW, &mut set), None);
     let result = network.poll(NOW, &mut loopback, &mut set);
     assert_eq!(result.transmitted, 0);

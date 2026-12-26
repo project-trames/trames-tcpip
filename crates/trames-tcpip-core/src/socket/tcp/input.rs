@@ -58,6 +58,7 @@ impl Socket {
         ));
         self.ts_peer = t.options.timestamp.map(|(val, _)| val);
         self.mtu = cx.mtu;
+        self.path.floor_ms = cx.config.tcp_min_rto.as_millis().clamp(1, 60_000) as u64;
         self.path.start(self.send_mss());
     }
     fn establish(&mut self, cx: &Context) {
@@ -114,27 +115,41 @@ impl Socket {
                 cx.counters.dsack_ofo_recv += 1;
             }
         }
+        let flight = self.tx.flight.saturating_sub(n);
+        if self.sack && flight > 0 {
+            self.tx.scoreboard.update(n, t.ack, flight, &t.options.sack);
+        }
+        let (hole, _, proven) = self.tx.scoreboard.hole(flight, self.send_mss());
+        let evidence = self.sack && proven && hole < self.tx.window;
         if n == 0 {
-            if t.payload.is_empty()
-                && !t.has(SYN | FIN)
-                && self.tx.flight != 0
-                && self.tx.window == old
-            {
+            if t.payload.is_empty() && !t.has(SYN | FIN) && flight != 0 && self.tx.window == old {
                 self.tx.dup = self.tx.dup.saturating_add(1);
-                if self.tx.dup == 3 && self.tx.recovery.is_none() {
-                    self.tx.resend = true;
-                    self.tx.recovery = Some(self.tx.next());
-                    self.path.loss(self.tx.flight, false);
-                }
+            }
+            if self.tx.recovery.is_none() && (self.tx.dup == 3 || evidence) {
+                self.tx.recovery = Some(self.tx.next());
+                self.path.loss(flight, false);
+                self.tx.resend = true;
+            } else if self.tx.recovery.is_some() && evidence {
+                self.tx.resend = true;
             }
             return;
         }
         self.tx.dup = 0;
         if let Some(end) = self.tx.recovery {
-            self.tx.resend = after(end, t.ack);
-            if !self.tx.resend {
+            // A partial ACK advances the oldest missing range. A selective
+            // repair already in flight must not be sent again here.
+            self.tx.resend = after(end, t.ack) && (self.tx.scoreboard.repaired == 0 || evidence);
+            if !after(end, t.ack) {
                 self.tx.recovery = None;
+                self.tx.scoreboard.clear();
             }
+        } else if evidence {
+            self.tx.recovery = Some(self.tx.next());
+            self.path.loss(flight, false);
+            self.tx.resend = true;
+        }
+        if flight == 0 {
+            self.tx.scoreboard.clear();
         }
         if self.tx.urgent.is_some_and(|mark| !after(mark, t.ack)) {
             self.tx.urgent = None;
@@ -279,6 +294,9 @@ impl Socket {
             return;
         }
         if t.has(SYN) || !self.rx.in_window(t) {
+            if self.sack && !t.has(SYN) && t.has(ACK) {
+                self.rx.old_duplicate(t);
+            }
             self.immediate = true;
             return;
         }
@@ -316,6 +334,9 @@ impl Socket {
         };
         let was_finished = self.rx.finished();
         let ack_now = self.rx.accept(t, stamp);
+        // QUICKACK covers a data arrival. Completing an active handshake
+        // or sending an unrelated control segment does not spend it.
+        let quick = core::mem::take(&mut self.quick);
         if !was_finished && self.rx.finished() {
             match self.state {
                 State::Established => self.state = State::CloseWait,
@@ -325,7 +346,7 @@ impl Socket {
             }
         }
         if ack_now
-            || self.quick
+            || quick
             || self.ack_due.is_some()
             || self.ack_delay.is_none()
             || self.rx.finished()

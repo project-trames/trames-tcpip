@@ -218,8 +218,12 @@ fn window_backpressure_and_data_survive_live_resize() {
     assert_eq!(b.socket().recv_queue(), 3 * 1460);
     a.send(&mut b, 16);
     b.send(&mut a, 17);
+    assert_eq!(b.deadline(17), Some(25));
+    b.send(&mut a, 25);
+    a.send(&mut b, 26);
     b.send(&mut a, 27);
-    a.poll(28);
+    b.send(&mut a, 37);
+    a.poll(38);
     assert_eq!(b.socket().recv_queue(), 7000 - 2048);
     assert_eq!(a.socket().send_queue(), 0);
     assert!(a.socket().can_send());
@@ -250,4 +254,132 @@ fn deadlines_cork_defer_and_user_timeout() {
     assert_eq!(a.deadline(5200), Some(5300));
     a.poll(5300);
     assert_eq!(a.socket().take_failure(), Some(Failure::TimedOut));
+}
+
+#[test]
+fn mixed_packet_loss_corruption_and_ack_loss() {
+    for algorithm in [CongestionControl::Cubic, CongestionControl::Reno] {
+        let (mut a, mut b) = connected(false, 65536);
+        a.socket().set_congestion_control(algorithm);
+        let data: Vec<_> = (0..32000).map(|i| (i % 251) as u8).collect();
+        a.socket().send_slice(&data).unwrap();
+        let mut sequence = 3u32;
+        let mut clock = 5;
+
+        for _ in 0..200 {
+            for is_data in [true, false] {
+                let (sender, receiver) = if is_data {
+                    (&mut a, &mut b)
+                } else {
+                    (&mut b, &mut a)
+                };
+                sender.poll(clock);
+                while let Some(mut packet) = sender.link.tx.pop_front() {
+                    sequence += 1;
+                    if sequence.is_multiple_of(7) {
+                        continue;
+                    }
+                    if sequence.is_multiple_of(11) {
+                        *packet.0.last_mut().unwrap() ^= 1;
+                    }
+                    receiver.link.rx.push_back(packet);
+                }
+            }
+            if b.socket().recv_queue() == data.len() {
+                break;
+            }
+            if a.link.rx.is_empty() && b.link.rx.is_empty() {
+                clock = a
+                    .deadline(clock)
+                    .into_iter()
+                    .chain(b.deadline(clock))
+                    .min()
+                    .unwrap()
+                    .max(clock);
+            }
+        }
+        assert_eq!(b.socket().recv_queue(), data.len());
+        assert_eq!(b.socket().peek(data.len()).unwrap(), data);
+    }
+}
+
+#[test]
+fn selective_repairs_two_holes_before_a_round_trip() {
+    let (mut a, mut b) = connected(false, 65536);
+    let n = a.socket().send_mss();
+    let bytes: Vec<_> = (0..10 * n).map(|i| (i % 251) as u8).collect();
+    a.socket().send_slice(&bytes).unwrap();
+    a.poll(8);
+    let burst = std::mem::take(&mut a.link.tx);
+    assert_eq!(burst.len(), 10);
+    for (i, p) in burst.iter().enumerate() {
+        if i != 0 && i != 4 {
+            b.link.rx.push_back(p.clone());
+        }
+    }
+    b.send(&mut a, 9);
+    a.poll(10);
+    // No ACK for a repair has made the return trip.
+    let repairs: Vec<_> = a
+        .link
+        .tx
+        .iter()
+        .map(|p| (segment(p).seq, segment(p).payload))
+        .collect();
+    let lost: Vec<_> = [0, 4]
+        .map(|i| (segment(&burst[i]).seq, segment(&burst[i]).payload))
+        .to_vec();
+    assert_eq!(repairs, lost);
+    b.link.rx.append(&mut a.link.tx);
+    b.send(&mut a, 11);
+    a.poll(12);
+    assert_eq!(a.socket().send_queue(), 0);
+    assert_eq!(b.socket().peek(bytes.len()).unwrap(), bytes);
+    assert_eq!(a.iface.transport_counters().retrans_segs, 2);
+}
+
+#[test]
+fn newest_sack_first_and_duplicates_are_reported_once() {
+    let (mut a, mut b) = connected(true, 65536);
+    let m = a.socket().send_mss();
+    a.socket().send_slice(&vec![23; m * 6]).unwrap();
+    a.poll(8);
+    let burst = std::mem::take(&mut a.link.tx);
+    let block = |i: usize| {
+        let seq = segment(&burst[i]).seq;
+        (seq, seq.wrapping_add(m as u32))
+    };
+    for i in [5, 2, 2] {
+        b.link.rx.push_back(burst[i].clone());
+    }
+    b.poll(9);
+    let opt = |i: usize| segment(&b.link.tx[i]).options.sack;
+    assert_eq!(opt(0)[0], block(5));
+    assert_eq!(opt(1)[..2], [block(2), block(5)]);
+    assert_eq!(opt(2)[..3], [block(2), block(2), block(5)]);
+    b.link.tx.clear();
+    for i in [0, 1, 3, 4, 0, 5] {
+        b.link.rx.push_back(burst[i].clone());
+    }
+    b.poll(10);
+    let latest = segment(b.link.tx.back().unwrap());
+    assert_eq!(latest.options.sack, [block(5), (0, 0), (0, 0), (0, 0)]);
+    assert_eq!(b.socket().recv_queue(), m * 6);
+}
+
+#[test]
+fn stale_notifications_do_not_match_a_recycled_slot() {
+    let (mut a, _) = pair(false, 1024);
+    let first = a.h;
+    let peer = a.socket().remote_endpoint().unwrap();
+    let own = a.socket().local_endpoint().unwrap();
+    assert_eq!(a.set.tcp_flow(Instant::ZERO, own, peer, 0), Some(first));
+    a.set.remove(first);
+    let replacement = a.set.add(Socket::new(1024, 1024));
+    assert_ne!(first, replacement);
+    assert!(!a.set.contains(first));
+    assert!(a.set.contains(replacement));
+    assert_eq!(a.set.len(), 1);
+    assert_eq!(a.set.tcp_flow(Instant::ZERO, own, peer, 0), None);
+    assert_eq!(a.deadline(0), None);
 }

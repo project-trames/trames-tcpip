@@ -20,6 +20,7 @@ pub(super) struct Path {
     epoch: Option<Instant>,
     origin: usize,
     k: i64,
+    pub floor_ms: u64,
     pub srtt: u64,
     pub variance: u64,
     backoff: u8,
@@ -37,6 +38,7 @@ impl Default for Path {
             epoch: None,
             origin: 0,
             k: 0,
+            floor_ms: 200,
             srtt: 0,
             variance: 0,
             backoff: 0,
@@ -82,7 +84,9 @@ impl Path {
         } else {
             self.srtt + (4 * self.variance).max(1)
         };
-        Duration::from_millis((base.clamp(200, 60_000) << self.backoff.min(9)).min(120_000))
+        Duration::from_millis(
+            (base.clamp(self.floor_ms, 60_000) << self.backoff.min(9)).min(120_000),
+        )
     }
     pub fn sent(&mut self, end: u32, now: Instant) {
         if self.sample.is_none() {

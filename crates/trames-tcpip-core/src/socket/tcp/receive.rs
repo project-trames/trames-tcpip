@@ -19,6 +19,11 @@ pub(super) struct Receive {
     tail: u64,
     pub data: VecDeque<u8>,
     gaps: BTreeMap<u64, Span>,
+    // Contiguous ranges independent of timestamp spans. A long run beyond
+    // a gap can then be reported without visiting every buffered segment.
+    ranges: BTreeMap<u64, u64>,
+    latest: Option<u64>,
+    pub duplicate: Option<(u32, u32)>,
     stamps: VecDeque<(u64, u64)>,
     pub timestamps: bool,
     fin: Option<u64>,
@@ -172,6 +177,44 @@ impl Receive {
         while let Some(span) = self.gaps.remove(&self.tail) {
             self.append(&span.data, span.stamp);
         }
+        while self
+            .ranges
+            .first_key_value()
+            .is_some_and(|(&k, _)| k <= self.tail)
+        {
+            self.ranges.pop_first();
+        }
+    }
+    fn report(&mut self, mut first: u64, mut last: u64) {
+        if let Some((&lo, &hi)) = self.ranges.range(..=first).next_back()
+            && hi >= first
+        {
+            if hi >= last {
+                self.duplicate = Some(self.wire_block(first, last));
+                self.latest = Some(lo);
+                return;
+            }
+            first = lo;
+        }
+        while let Some((&lo, &hi)) = self.ranges.range(first..=last).next() {
+            last = last.max(hi);
+            self.ranges.remove(&lo);
+        }
+        self.ranges.insert(first, last);
+        self.latest = Some(first);
+    }
+    fn wire_block(&self, start: u64, end: u64) -> (u32, u32) {
+        (
+            self.base.wrapping_add(start as u32),
+            self.base.wrapping_add(end as u32),
+        )
+    }
+    pub fn old_duplicate(&mut self, t: Tcp<'_>) {
+        let n = t.payload.len();
+        let back = self.ack().wrapping_sub(t.seq) as usize;
+        if n > 0 && n <= back && back as u64 <= self.tail {
+            self.duplicate = Some((t.seq, t.seq.wrapping_add(n as u32)));
+        }
     }
     pub fn in_window(&self, t: Tcp<'_>) -> bool {
         let delta = t.seq.wrapping_sub(self.ack()) as i32 as i64;
@@ -214,6 +257,11 @@ impl Receive {
         let last = last.min(self.fin.unwrap_or(u64::MAX));
         if first < last {
             let skip = (-delta).max(0) as usize;
+            if first > self.tail {
+                self.report(first, last);
+            } else if skip != 0 {
+                self.duplicate = Some((t.seq, self.ack()));
+            }
             self.insert(
                 first,
                 &t.payload[skip..skip + (last - first) as usize],
@@ -227,21 +275,27 @@ impl Receive {
             || !self.gaps.is_empty()
     }
     pub fn sacks(&self, max: usize) -> [(u32, u32); 4] {
-        let mut ranges = [(0u32, 0u32); 4];
-        let mut used = 0;
-        for (&start, s) in self.gaps.iter().rev() {
-            let left = self.base.wrapping_add(start as u32);
-            let right = left.wrapping_add(s.data.len() as u32);
-            if used > 0 && ranges[used - 1].0 == right {
-                ranges[used - 1].0 = left;
-                continue;
-            }
-            if used >= max {
-                break;
-            }
-            ranges[used] = (left, right);
-            used += 1;
+        let mut out = [(0, 0); 4];
+        let mut slots = out[..max].iter_mut();
+        if let Some(dup) = self.duplicate
+            && let Some(slot) = slots.next()
+        {
+            *slot = dup;
         }
-        ranges
+        if let Some(lo) = self.latest
+            && let Some(&hi) = self.ranges.get(&lo)
+            && let Some(slot) = slots.next()
+        {
+            *slot = self.wire_block(lo, hi);
+        }
+        for (&lo, &hi) in self.ranges.iter().rev() {
+            if Some(lo) != self.latest {
+                let Some(slot) = slots.next() else {
+                    break;
+                };
+                *slot = self.wire_block(lo, hi);
+            }
+        }
+        out
     }
 }

@@ -187,3 +187,31 @@ fn malformed_lengths_do_not_panic() {
         }
     }
 }
+
+#[test]
+fn checksum_carries_across_long_runs_and_odd_slices() {
+    let mut bytes = vec![0xff; 4 * 65536 + 23];
+    for i in (0..bytes.len()).step_by(251) {
+        bytes[i] = (i % 127) as u8;
+    }
+    for n in [0, 1, 3, 7, 1280, 1500, 65535, 262143, 262144, bytes.len()] {
+        let data = &bytes[..n];
+        let mut reference = 0u64;
+        for pair in data.chunks(2) {
+            reference += u64::from(u16::from_be_bytes([
+                pair[0],
+                pair.get(1).copied().unwrap_or(0),
+            ]));
+        }
+        while reference > 65535 {
+            reference = (reference >> 16) + (reference & 65535);
+        }
+        let expected = !(reference as u16);
+        assert_eq!(checksum::internet(data), expected);
+        let mut sum = checksum::Sum::default();
+        for part in data.chunks(1001) {
+            sum.add(part);
+        }
+        assert_eq!(sum.finish(), expected);
+    }
+}

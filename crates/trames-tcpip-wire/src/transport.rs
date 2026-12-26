@@ -237,11 +237,22 @@ impl<'a> Tcp<'a> {
         Some(response)
     }
     pub fn emit(&self, src: IpAddr, dst: IpAddr, out: &mut [u8]) -> Result<usize> {
+        self.emit_with_tail(src, dst, out, &[])
+    }
+    /// Emit the two consecutive parts of a wrapped stream queue in place.
+    /// The checksum covers both parts, even at an odd split point.
+    pub fn emit_with_tail(
+        &self,
+        src: IpAddr,
+        dst: IpAddr,
+        out: &mut [u8],
+        tail: &[u8],
+    ) -> Result<usize> {
         let head = self.header_len();
         if head > 60 {
             return Err(Error::TooLarge);
         }
-        let n = head + self.payload.len();
+        let n = head + self.payload.len() + tail.len();
         let bytes = out.get_mut(..n).ok_or(Error::Short)?;
         put(bytes, 0, self.src_port);
         put(bytes, 2, self.dst_port);
@@ -252,7 +263,9 @@ impl<'a> Tcp<'a> {
         put(bytes, 14, self.window);
         put(bytes, 18, self.urgent);
         self.options.emit(&mut bytes[20..head]);
-        bytes[head..].copy_from_slice(self.payload);
+        let (first, second) = bytes[head..].split_at_mut(self.payload.len());
+        first.copy_from_slice(self.payload);
+        second.copy_from_slice(tail);
         fill_checksum(src, dst, TCP, bytes)?;
         Ok(n)
     }

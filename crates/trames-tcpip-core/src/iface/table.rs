@@ -12,7 +12,14 @@ use alloc::{
 use core::ops::{Deref, DerefMut};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
-pub struct SocketHandle(usize);
+pub struct SocketHandle(usize, u64);
+impl SocketHandle {
+    /// Current storage index for diagnostics. The full handle, including its
+    /// generation, is required to access a socket.
+    pub fn slot(self) -> usize {
+        self.0
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Key {
@@ -32,9 +39,9 @@ struct Entry {
     touched: bool,
 }
 #[derive(Debug, Default)]
-pub struct SocketStorage(Option<Entry>);
+pub struct SocketStorage(Option<Entry>, u64);
 impl SocketStorage {
-    pub const EMPTY: Self = Self(None);
+    pub const EMPTY: Self = Self(None, 0);
 }
 
 pub enum Slots<'a> {
@@ -94,7 +101,7 @@ impl<'a> SocketSet<'a> {
                 e.listener = None;
                 e.work = None;
                 e.touched = true;
-                set.touched.push(SocketHandle(i));
+                set.touched.push(SocketHandle(i, slot.1));
                 set.free.remove(&i);
             }
         }
@@ -110,7 +117,8 @@ impl<'a> SocketSet<'a> {
             items.push(SocketStorage::EMPTY);
             items.len() - 1
         });
-        let h = SocketHandle(i);
+        self.slots[i].1 = self.slots[i].1.wrapping_add(1);
+        let h = SocketHandle(i, self.slots[i].1);
         self.slots[i].0 = Some(Entry {
             socket: socket.into(),
             key: None,
@@ -129,7 +137,24 @@ impl<'a> SocketSet<'a> {
             }
         }
     }
+    /// A readiness notification can outlive a socket. Slot reuse cannot
+    /// turn such an event into a notification for the next occupant.
+    pub fn contains(&self, h: SocketHandle) -> bool {
+        self.slots
+            .get(h.0)
+            .is_some_and(|s| s.1 == h.1 && s.0.is_some())
+    }
+    pub fn len(&self) -> usize {
+        self.slots.len() - self.free.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+    pub fn has_room(&self) -> bool {
+        !self.free.is_empty() || matches!(self.slots, Slots::Owned(_))
+    }
     pub fn remove(&mut self, h: SocketHandle) -> Socket {
+        assert_eq!(self.slots[h.0].1, h.1, "stale socket handle");
         let entry = self.slots[h.0].0.take().expect("socket already removed");
         if let Some((at, order)) = entry.work {
             self.queue.remove(&(at, order, h));
@@ -144,6 +169,7 @@ impl<'a> SocketSet<'a> {
         entry.socket
     }
     pub fn get<T: TypedSocket>(&self, h: SocketHandle) -> &T {
+        assert_eq!(self.slots[h.0].1, h.1, "stale socket handle");
         T::get(
             &self.slots[h.0]
                 .0
@@ -154,6 +180,7 @@ impl<'a> SocketSet<'a> {
         .expect("wrong socket type")
     }
     pub fn get_mut<T: TypedSocket>(&mut self, h: SocketHandle) -> &mut T {
+        assert_eq!(self.slots[h.0].1, h.1, "stale socket handle");
         let entry = self.slots[h.0].0.as_mut().expect("vacant socket slot");
         if !entry.touched {
             entry.touched = true;
@@ -165,13 +192,13 @@ impl<'a> SocketSet<'a> {
         self.slots
             .iter()
             .enumerate()
-            .filter_map(|(i, s)| Some((SocketHandle(i), &s.0.as_ref()?.socket)))
+            .filter_map(|(i, s)| Some((SocketHandle(i, s.1), &s.0.as_ref()?.socket)))
     }
     pub fn iter_mut(&mut self) -> impl Iterator<Item = (SocketHandle, &mut Socket)> {
         let touched = &mut self.touched;
         self.slots.iter_mut().enumerate().filter_map(move |(i, s)| {
             let e = s.0.as_mut()?;
-            let h = SocketHandle(i);
+            let h = SocketHandle(i, s.1);
             if !e.touched {
                 e.touched = true;
                 touched.push(h);
@@ -179,11 +206,37 @@ impl<'a> SocketSet<'a> {
             Some((h, &mut e.socket))
         })
     }
+    /// Look up an active stream using the receive demultiplexer, including
+    /// changes made after the most recent call to Interface::poll.
+    pub fn tcp_flow(
+        &mut self,
+        now: Instant,
+        local: core::net::SocketAddr,
+        peer: core::net::SocketAddr,
+        ingress: u32,
+    ) -> Option<SocketHandle> {
+        self.reconcile(now);
+        self.stream(local, peer, ingress)
+    }
+    pub(super) fn stream(
+        &self,
+        local: core::net::SocketAddr,
+        peer: core::net::SocketAddr,
+        ingress: u32,
+    ) -> Option<SocketHandle> {
+        self.candidates(Key::Stream(local, peer)).find(|&h| {
+            self.get::<crate::socket::tcp::Socket>(h)
+                .accepts_device(ingress)
+        })
+    }
     pub(super) fn candidates(&self, key: Key) -> impl Iterator<Item = SocketHandle> + '_ {
         self.index.get(&key).into_iter().flatten().copied()
     }
     pub(super) fn reconcile(&mut self, now: Instant) {
         while let Some(h) = self.touched.pop() {
+            if self.slots[h.0].1 != h.1 {
+                continue;
+            }
             let Some(e) = self.slots[h.0].0.as_mut() else {
                 continue;
             };

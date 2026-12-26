@@ -7,6 +7,7 @@ pub struct Sum {
     odd: bool,
 }
 impl Sum {
+    #[inline]
     pub fn add(&mut self, mut data: &[u8]) {
         if data.is_empty() {
             return;
@@ -15,13 +16,25 @@ impl Sum {
             self.acc += data[0] as u64;
             data = &data[1..]
         }
-        let (chunks, tail) = data.as_chunks::<2>();
-        for p in chunks {
-            self.acc += u16::from_be_bytes([p[0], p[1]]) as u64;
+        // Four bytes at a time. Folding the high bits of the sum at
+        // 32 and 16 bits is equivalent to summing the original words.
+        // Even with overflow checks enabled the bounded inner reduction
+        // can be vectorized. A group contributes strictly less than 2^48.
+        let (words, tail) = data.as_chunks::<4>();
+        for group in words.chunks(1 << 16) {
+            let mut total = 0u64;
+            for &w in group {
+                total = total.wrapping_add(u64::from(u32::from_be_bytes(w)));
+            }
+            self.acc += total;
+            self.acc = (self.acc & 0xffff_ffff) + (self.acc >> 32);
         }
-        self.odd = !tail.is_empty();
+        if tail.len() >= 2 {
+            self.acc += u64::from(u16::from_be_bytes([tail[0], tail[1]]));
+        }
+        self.odd = tail.len() % 2 == 1;
         if self.odd {
-            self.acc += (tail[0] as u64) << 8;
+            self.acc += u64::from(tail[tail.len() - 1]) << 8;
         }
         self.acc = (self.acc & 0xffff_ffff) + (self.acc >> 32);
     }

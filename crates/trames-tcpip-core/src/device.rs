@@ -9,14 +9,20 @@ pub struct PacketMeta {
     pub hop_limit: Option<u8>,
     pub traffic_class: u8,
     pub dont_fragment: bool,
-    pub route_admits_jumbo: bool,
     pub omit_udp_checksum: bool,
 }
 
 /// A device transfers ownership of datagrams. A failed transmit must return
 /// the original packet without consuming it. Retry after writable readiness.
 pub trait Device {
+    /// Path MTU used for transport sizing and IP fragmentation.
     fn mtu(&self) -> usize;
+    /// A router can accept whole datagrams and fragment them after selecting
+    /// the actual egress link. Ordinary IP devices (including TUN) receive
+    /// MTU-sized packets. This does not change MSS or clear IPv4 DF.
+    fn fragments_at_egress(&self) -> bool {
+        false
+    }
     fn receive(&mut self) -> Option<(Vec<u8>, PacketMeta)>;
     fn transmit(&mut self, bytes: Vec<u8>, meta: PacketMeta) -> Result<(), Vec<u8>>;
 }

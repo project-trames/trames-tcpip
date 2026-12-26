@@ -192,12 +192,21 @@ impl Socket {
                     self.path.loss(self.tx.flight, true);
                     self.tx.dup = 0;
                     self.tx.recovery = Some(self.tx.next());
+                    // RTO invalidates selective evidence. The peer may have
+                    // discarded out-of-order data since its last report.
+                    self.tx.scoreboard.clear();
                 }
                 self.tx.resend = false;
-                seq = self.tx.una;
-                start = 0;
-                count = mss.min(self.tx.flight).min(self.tx.window.max(1));
-                if count == self.tx.flight && self.tx.fin {
+                let (lo, hi, _) = self.tx.scoreboard.hole(self.tx.flight, self.send_mss());
+                start = lo;
+                seq = self.tx.una.wrapping_add(start as u32);
+                count = mss
+                    .min(hi - lo)
+                    .min(self.tx.window.max(1).saturating_sub(start));
+                if self.sack {
+                    self.tx.scoreboard.repaired = start + count;
+                }
+                if start + count == self.tx.flight && self.tx.fin {
                     flags |= FIN;
                 }
                 self.tx.rto = Some(now + self.path.rto());
@@ -257,16 +266,16 @@ impl Socket {
         let head = ip.size();
         let window = self.rx.window(syn);
         self.rx.advertised(window, syn);
-        if self.ack_due.is_some() || self.immediate {
-            self.quick = false;
-        }
+        self.rx.duplicate = None;
         self.ack_due = None;
         self.immediate = false;
-        let payload = if count == 0 {
-            &[][..]
-        } else {
-            &self.tx.data.make_contiguous()[start..start + count]
-        };
+        // The unacknowledged queue can wrap between packets. Copy just
+        // this segment into its final wire allocation, leaving the rest
+        // in place for cumulative ACK or retransmission.
+        let (a, b) = self.tx.data.as_slices();
+        let end = start + count;
+        let payload = &a[start.min(a.len())..end.min(a.len())];
+        let tail = &b[start.saturating_sub(a.len())..end.saturating_sub(a.len())];
         let segment = Tcp {
             src_port: local.port(),
             dst_port: peer.port(),
@@ -282,7 +291,7 @@ impl Socket {
         let mut packet = vec![0; head + n];
         ip.emit(&mut packet, n).ok()?;
         segment
-            .emit(local.ip(), peer.ip(), &mut packet[head..])
+            .emit_with_tail(local.ip(), peer.ip(), &mut packet[head..], tail)
             .ok()?;
         cx.counters.out_segs += 1;
         if flags & RST != 0 {
