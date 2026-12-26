@@ -127,10 +127,11 @@ See [`crates/trames-tcpip-core/tests/streams.rs`](crates/trames-tcpip-core/tests
 
 Because `trames-tcpip` opens no host sockets and starts no threads, end-to-end throughput and latency are measured in its primary embedding harness (`trames-net`, which adds L2 Ethernet switching, routing, and optional private offloads) against the previous `smoltcp` backend and native host BSD loopback on the same machine.
 
-- **Environment**: Apple M6 (12 cores, macOS 27.0.1, release build, system allocator), 6 balanced permutation rounds per workload (`0.75 s` bulk windows, `12,500` RTT echoes/round), plus 8-round alternating 256-stream NAT and 50 ms WAN runs.
-- **Guest VM measurements**: Real 2-vCPU Alpine 3.22.6 guests running `iperf3` and `curl` to `/dev/null` on Apple HVF (M6) and Windows WHPX (Intel Core i7-12700K), with 64 KiB negotiated GSO batches (reducing 96 MiB download ring descriptors by **95.4%**, from `69,129` to `3,210`).
+- **Host-library comparisons (`smoltcp` vs. `trames-tcpip`)**: Apple M6 (12 cores, macOS 27.0.1, release build, **OS system allocator**), 6 balanced permutation rounds per workload (`0.75 s` bulk windows, `12,500` RTT echoes/round), plus 8-round alternating 256-stream NAT and 50 ms WAN runs.
+- **Guest VM end-to-end measurements**: Real 2-vCPU Alpine 3.22.6 guests running `iperf3` and `curl` to `/dev/null` on Apple HVF (M6) and Windows WHPX (Intel Core i7-12700K), with 64 KiB negotiated GSO batches (reducing 96 MiB download ring descriptors by **95.4%**, from `69,129` to `3,210`). Both the host monitor and freestanding Guest kernel in Trames Runtime link [**`bomalloc`**](https://github.com/project-trames/bomalloc) (`BoGlobalAllocator` / `bomalloc-core`).
+- **Paired allocator comparison (system allocator vs. `bomalloc`)**: Isolated AB/BA/BA/AB paired rounds using the exact same `trames-tcpip` build on macOS ARM64, Windows 11 x86-64, and Linux ARM64 (see table below).
 
-### Bulk TCP Throughput (64 KiB writes, median received MB/s)
+### Bulk TCP Throughput — OS System Allocator (64 KiB writes, median received MB/s)
 
 | Path | Streams | `smoltcp` | `trames-tcpip` | Change | Notes |
 | :--- | ---: | ---: | ---: | ---: | :--- |
@@ -143,7 +144,7 @@ Because `trames-tcpip` opens no host sockets and starts no threads, end-to-end t
 | Cross-process | 4 | 768.32 | **1,223.08** | **+59.2%** | *Flat multi-flow scaling on shared wire/fabric lock* |
 | Gateway NAT *(8-round)* | 256 | 61.38 | **293.64** | **+378.4%** | Indexed active-tuple lookup under 256 concurrent flows |
 
-### UDP Throughput & 64 B Round-Trip Latency (median)
+### UDP Throughput & 64 B Round-Trip Latency — OS System Allocator (median)
 
 | Workload | `smoltcp` | `trames-tcpip` | Delivery / Notes |
 | :--- | ---: | ---: | :--- |
@@ -157,10 +158,29 @@ Because `trames-tcpip` opens no host sockets and starts no threads, end-to-end t
 | Unix link · TCP 64 B RTT *(P50 / P99)* | 12.62 / 21.38 µs | **8.00 / 13.58 µs** | After eliminating per-recv 64 KiB buffer zeroing |
 | Cross-process · TCP 64 B RTT *(P50 / P99)* | 18.67 / 35.02 µs | **16.00 / 29.29 µs** | Lower than host BSD TCP loopback (23.83 µs) |
 
+### Allocator Comparison: OS System Allocator vs. `bomalloc` (same `trames-tcpip` build)
+
+Because `trames-tcpip` is allocator-agnostic (`alloc`), embedding runtimes choose the global allocator. Each cell reports the **paired median change** `(bomalloc / system − 1) × 100%` across 8 alternating AB/BA rounds (`0.75 s` bulk / `12,500` RTT echoes; parentheses show rounds where `bomalloc` was better). Higher is better for throughput; lower is better for P99 latency.
+
+| Workload | macOS ARM64 (M6) | Windows 11 x86-64 (i7-12700K) | Linux ARM64 (6 vCPU VM) |
+| :--- | ---: | ---: | ---: |
+| Cross-process · TCP 64 KiB × 1 | +2.8% (7/8) | **+13.8% (8/8)** | **+5.6% (8/8)** |
+| Cross-process · TCP 64 KiB × 4 | +0.5% (6/8) | **+10.0% (8/8)** | +2.4% (5/8) |
+| Unix link · TCP 64 KiB × 1 | +2.7% (7/8) | **+11.1% (8/8)** | +4.6% (5/8) |
+| Unix link · TCP 64 KiB × 4 | +0.9% (5/8) | **+12.1% (8/8)** | +3.4% (5/8) |
+| Internal Ethernet · TCP 64 KiB × 1 | **+5.5% (8/8)** *(+7.9% quiet)* | +1.1% (8/8) | +1.4% (5/8) |
+| Internal Ethernet · TCP 64 KiB × 4 | **+5.4% (6/8)** *(+6.6% quiet)* | +1.7% (7/8) | *−4.4% (3/8)* |
+| Internal Ethernet · TCP 64 KiB × 8 | **+6.6% (6/8)** *(+5.9% quiet)* | **+5.6% (8/8)** | *−2.5% (4/8)* |
+| Internal Ethernet · TCP 64 B P99 | **−11.5% (7/8)** *(−3.5% quiet)* | **−19.6% (8/8)** | +1.3% (4/8) |
+| Internal Ethernet · UDP 64 B × 1 | +1.7% (6/8) | **+4.7% (8/8)** | +0.3% (6/8) |
+| Cross-process · UDP 64 B × 1 | *−2.1% (2/8)* | +3.5% (7/8) | *−0.5% (3/8)* |
+
+*Notes*: In cross-process single-stream TCP, `bomalloc` won **23 of 24** paired rounds across all three platforms (standalone medians: Windows `605 → 691 MB/s`, macOS `1,206 → 1,231 MB/s`, Linux `1,092 → 1,136 MB/s`). A 12-round quiet macOS internal retest (`1 s` bulk / `40,000` RTT echoes, marked *quiet* above) recorded **11/12** wins for 1/4/8-stream internal TCP (reaching `5,964 / 15,745 / 23,424 MB/s`, ~187 Gbit/s at 8 streams) and `−8.5%` (12/12) UDP P50, with UDP P99 flat (`−1.2%`, 6/12). On Linux ARM64, multi-stream internal Ethernet TCP showed no consistent gain over glibc `malloc`.
+
 ### WAN BDP Efficiency & End-to-End Guest VM (`iperf3` / `curl`, Gbit/s)
 
-- **Simulated 50 ms RTT WAN** (25 ms each way, 4 MiB verified transfer): **10.05 Mbit/s** with a 64 KiB buffer (**95.8%** of the 10.49 Mbit/s BDP ceiling) and **39.33 Mbit/s** with a 256 KiB buffer (**93.8%** of the 41.94 Mbit/s ceiling).
-- **2-vCPU Alpine Guest VM** (median Gbit/s, `1-stream / 4-stream`, 64 KiB GSO batches):
+- **Simulated 50 ms RTT WAN** (OS system allocator, 25 ms each way, 4 MiB verified transfer): **10.05 Mbit/s** with a 64 KiB buffer (**95.8%** of the 10.49 Mbit/s BDP ceiling) and **39.33 Mbit/s** with a 256 KiB buffer (**93.8%** of the 41.94 Mbit/s ceiling).
+- **2-vCPU Alpine Guest VM** (`bomalloc` on host monitor + freestanding Guest kernel, median Gbit/s, `1-stream / 4-stream`, 64 KiB GSO batches):
 
 | Direction / Workload | HVF (Apple M6) | WHPX (Windows i7-12700K) | Notes |
 | :--- | ---: | ---: | :--- |
@@ -177,8 +197,6 @@ Because `trames-tcpip` opens no host sockets and starts no threads, end-to-end t
 - **Inbound Host → Guest multi-stream saturation**: While Guest → Host scales cleanly to 4 streams (`7.93 Gbit/s` HVF / `4.63 Gbit/s` WHPX), Host → Guest peaks at 1 stream (`6.34` / `2.11 Gbit/s`) and does not scale across 4 concurrent streams yet.
 - **Raw wire bulk vs. host kernel loopback**: On standard 1500 B MTU wire paths, software framing and checksums remain below native kernel loopback (~7.6 GB/s single-stream TCP and ~6.1 GB/s 60 KB UDP on the same M6), even though `VirtualTcp` multi-stream TCP exceeds host BSD loopback.
 - **Early-stage protocol boundaries**: Congestion control currently supports Reno and CUBIC (no BBR or pacing yet). Standalone IPv6 reassembly requires the fragment header immediately after the base IPv6 header. Long-haul public-Internet middlebox exposure and hardware NIC offloads are not yet validated.
-
-> **Allocator note**: The host-library tables above use the OS default allocator. Pairing `trames-net` with [`bomalloc`](https://github.com/project-trames/bomalloc) further improved cross-process single-stream TCP in 23 of 24 paired rounds across macOS (+2.8%), Linux (+5.6%), and Windows (+13.8%).
 
 ---
 
@@ -219,7 +237,7 @@ See [RELEASING.md](RELEASING.md) for package verification, first-time manual `ca
 
 ## Status
 
-`trames-tcpip` is currently **`0.1.0` (early release)**. Its first production consumer is Trames Runtime, where Ethernet switching, neighbor discovery (ARP/NDP), routing, firewall/NAT policy, and the Linux socket ABI live in the embedding layer. The crate makes no claim of full Linux or gVisor protocol parity.
+`trames-tcpip` is currently **`0.1.1` (early release)**. Its first production consumer is Trames Runtime, where Ethernet switching, neighbor discovery (ARP/NDP), routing, firewall/NAT policy, and the Linux socket ABI live in the embedding layer. The crate makes no claim of full Linux or gVisor protocol parity.
 
 ---
 

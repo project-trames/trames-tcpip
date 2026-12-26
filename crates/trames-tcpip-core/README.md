@@ -57,16 +57,18 @@ For a runnable dual-stack IPv4/IPv6 TUN echo adapter with a 32-slot bounded sock
 
 ## Performance Snapshot
 
-Measured in the Trames virtual-network embedding harness on Apple M6 (system allocator, release build) vs. the previous `smoltcp` backend:
+Measured in the Trames virtual-network embedding harness (release build):
 
-- **256-stream Gateway NAT TCP**: `61.38 → 293.64 MB/s` (**+378.4%**)
-- **Cross-process wire TCP (1 stream)**: `744.37 → 1,375.36 MB/s` (**+84.8%**, ~11.0 Gbit/s)
-- **Internal Ethernet TCP (`VirtualTcp`, 1 / 4 / 8 streams)**: **4,931 / 15,582 / 22,242 MB/s** (~178 Gbit/s at 8 streams)
-- **64 B RTT (P50 / P99)**: **2.23 / 3.88 µs** internal TCP; **8.00 / 13.58 µs** Unix link TCP
-- **50 ms WAN BDP efficiency**: **95.8%** (64 KiB buffer) and **93.8%** (256 KiB buffer) of theoretical line rate
-- **End-to-end 2-vCPU Alpine Guest (`iperf3`, 64 KiB GSO)**: up to **19.85 Gbit/s** loopback / **7.93 Gbit/s** Guest → Host on HVF
+- **Host library vs. `smoltcp` (Apple M6, OS system allocator)**:
+  - **256-stream Gateway NAT TCP**: `61.38 → 293.64 MB/s` (**+378.4%**)
+  - **Cross-process wire TCP (1 stream)**: `744.37 → 1,375.36 MB/s` (**+84.8%**, ~11.0 Gbit/s)
+  - **Internal Ethernet TCP (`VirtualTcp`, 1 / 4 / 8 streams)**: **4,931 / 15,582 / 22,242 MB/s** (~178 Gbit/s at 8 streams)
+  - **64 B RTT (P50 / P99)**: **2.23 / 3.88 µs** internal TCP; **8.00 / 13.58 µs** Unix link TCP
+  - **50 ms WAN BDP efficiency**: **95.8%** (64 KiB buffer) and **93.8%** (256 KiB buffer) of theoretical line rate
+- **Paired OS system allocator vs. [`bomalloc`](https://github.com/project-trames/bomalloc)** (same `trames-tcpip` build): `bomalloc` won **23/24** paired rounds on cross-process single-stream TCP — **+13.8%** on Windows (`605 → 691 MB/s`), **+5.6%** on Linux (`1,092 → 1,136 MB/s`), and **+2.8%** on macOS (`1,206 → 1,231 MB/s`) — plus **+5.9%–+7.9%** (11/12) on quiet macOS internal TCP (up to **23,424 MB/s**, ~187 Gbit/s) and **−19.6%** (8/8) Windows internal TCP P99. Linux multi-stream internal TCP was neutral/slightly slower (`−4.4%` / `−2.5%`).
+- **End-to-end 2-vCPU Alpine Guest (`iperf3`, 64 KiB GSO, `bomalloc` on host & guest)**: up to **19.85 Gbit/s** loopback / **7.93 Gbit/s** Guest → Host on HVF (M6), and **16.44 / 4.63 Gbit/s** on WHPX (i7-12700K).
 
-See the [main repository README](https://github.com/project-trames/trames-tcpip#benchmarks) for full tables, WHPX measurements, and known weaknesses (including flat multi-flow scaling on standard shared-fabric wire links and inbound Host → Guest 4-stream saturation).
+See the [main repository README](https://github.com/project-trames/trames-tcpip#benchmarks) for full tables and known weaknesses (including flat multi-flow scaling on standard shared-fabric wire links and inbound Host → Guest 4-stream saturation).
 
 ## Related Crates
 
@@ -78,7 +80,7 @@ See the [main repository README](https://github.com/project-trames/trames-tcpip#
 - [Release Guide (`RELEASING.md`)](https://github.com/project-trames/trames-tcpip/blob/main/RELEASING.md)
 - [AI Agent Consent (`AGENT-CONSENT.md`)](https://github.com/project-trames/trames-tcpip/blob/main/AGENT-CONSENT.md)
 
-`trames-tcpip-core` is an early `0.1.0` release; routing, Ethernet switching, ARP/NDP, firewall policy, and host socket lifecycles belong to the embedding application.
+`trames-tcpip-core` is an early `0.1.1` release; routing, Ethernet switching, ARP/NDP, firewall policy, and host socket lifecycles belong to the embedding application.
 
 ## License
 
