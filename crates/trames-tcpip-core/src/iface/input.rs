@@ -272,8 +272,9 @@ impl Interface {
             return None;
         }
         let seg = Tcp::parse(p.payload).ok()?;
-        if seg.src_port == 0
-            || seg.dst_port == 0
+        // A connect to port zero follows the normal closed-port path.
+        // Its reply has source port zero and must reach the active opener.
+        if (seg.src_port == 0 && !seg.has(RST))
             || !valid_source(h.destination)
             || !valid_source(h.source)
         {
@@ -283,7 +284,8 @@ impl Interface {
         let peer = SocketAddr::new(h.source, seg.src_port);
         self.cx.counters.in_segs += 1;
         let mut owner = sockets.stream(local, peer, meta.ingress_index);
-        if owner.is_none() && seg.has(SYN) && !seg.has(ACK | RST) {
+        let opening = seg.dst_port != 0 && seg.has(SYN) && !seg.has(ACK | RST);
+        if owner.is_none() && opening {
             // Include occupied backlog slots in ranking so a saturated
             // device-specific listener never leaks SYNs to a wildcard bind.
             let best = sockets
@@ -316,8 +318,8 @@ impl Interface {
             return None;
         }
         if let Some(handler) = forwarder
-            && seg.has(SYN)
-            && !seg.has(ACK | RST | transport::FIN)
+            && opening
+            && !seg.has(transport::FIN)
         {
             if !sockets.has_room() {
                 return None;

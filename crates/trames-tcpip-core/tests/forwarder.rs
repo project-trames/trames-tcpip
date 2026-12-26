@@ -129,6 +129,27 @@ fn opt_in_tcp_once_per_tuple_with_handshake_and_data() {
     assert_eq!(app.flows.len(), 1);
 }
 #[test]
+fn port_zero_refuses_an_active_open_without_admission() {
+    let (mut client, mut c, key, mut link) = syn(0);
+    let mut server = iface();
+    server.set_any_ip(true);
+    let mut app = App::default();
+    let mut sockets = SocketSet::new(vec![]);
+    server.poll_with_forwarder(NOW, &mut link, &mut sockets, &mut app);
+    assert_eq!(app.requests, 0);
+    assert!(sockets.is_empty());
+    assert_eq!(link.tx.len(), 1);
+    link.rx.append(&mut link.tx);
+    client.poll(NOW, &mut link, &mut c);
+    assert_eq!(
+        c.get::<tcp::Socket>(key).failure(),
+        Some(tcp::Failure::Refused)
+    );
+    assert!(link.tx.is_empty());
+    assert_eq!(client.poll_at(NOW, &mut c), None);
+}
+
+#[test]
 fn tcp_timeout_drop_reject_and_listener_priority() {
     let mut server = iface();
     server.set_any_ip(true);
