@@ -137,11 +137,18 @@ impl Reassembly {
             return Some((bytes, meta));
         }
         let charge = p.payload.len() + 64 + if start == 0 { header } else { 0 };
-        if self.active.get(&key).is_some_and(|a| a.invalid) {
+        let saved = self.active.get(&key);
+        if saved.is_some_and(|a| a.invalid)
+            || saved.map_or(256, |a| a.charged).saturating_add(charge) > budget
+        {
             return None;
         }
-        if self.used.saturating_add(charge + 256) > budget {
-            return None;
+        let extra = charge + if saved.is_some() { 0 } else { 256 };
+        // Evict by deadline under pressure. Do not strand every new flow
+        // for an entire IP timeout, or charge the base again on each part.
+        while self.used.saturating_add(extra) > budget {
+            let &(_, victim) = self.times.keys().find(|(_, k)| *k != key)?;
+            self.remove(victim)?;
         }
         let a = self.active.entry(key).or_insert_with(|| {
             let expires = now + Duration::from_secs(if v6 { 60 } else { 30 });

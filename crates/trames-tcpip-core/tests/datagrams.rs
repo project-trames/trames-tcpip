@@ -224,3 +224,74 @@ fn raw_and_echo_observe_same_replies() {
         assert_eq!(IpPacket::parse(&packet).unwrap().payload, reply);
     }
 }
+
+#[test]
+fn reassembly_pressure_admits_a_complete_datagram_without_waiting_for_timeout() {
+    for (a, b) in pairs() {
+        let mut tx = iface(a.ip());
+        let mut rx = Interface::new(
+            Config {
+                reassembly_bytes: 2600,
+                ..Config::default()
+            },
+            NOW,
+        );
+        rx.update_ip_addrs(|ips| ips.push(IpCidr::new(b.ip(), if b.is_ipv4() { 24 } else { 64 })));
+        let mut sockets = SocketSet::new(vec![]);
+        let mut sender = udp(a);
+        sender.send_slice(&[1; 2100], b).unwrap();
+        sender.send_slice(&[2; 2100], b).unwrap();
+        sockets.add(sender);
+        let key = sockets.add(udp(b));
+        let mut link = Link {
+            credit: 4,
+            ..Default::default()
+        };
+        tx.poll(NOW, &mut link, &mut sockets);
+        assert_eq!(link.tx.len(), 4);
+        link.tx.remove(1);
+        link.rx.append(&mut link.tx);
+        rx.poll(NOW, &mut link, &mut sockets);
+        assert_eq!(rx.poll_at(NOW, &mut sockets), None);
+        assert_eq!(
+            sockets.get_mut::<udp::Socket>(key).recv().unwrap().0,
+            vec![2; 2100]
+        );
+    }
+}
+
+#[test]
+fn small_polls_do_not_starve_senders_or_hide_full_datagram_queues() {
+    let (a, b) = pairs()[0];
+    let mut server = Interface::new(
+        Config {
+            batch: 1,
+            ..Config::default()
+        },
+        NOW,
+    );
+    server.update_ip_addrs(|ips| ips.push(IpCidr::new(b.ip(), 24)));
+    let mut receiver = udp(b);
+    receiver.resize_receive_buffer(1, 64);
+    receiver.send_slice(b"out", a).unwrap();
+    let mut sockets = SocketSet::new(vec![]);
+    sockets.add(receiver);
+    let mut source = SocketSet::new(vec![]);
+    let mut sender = udp(a);
+    sender.send_slice(b"hello", b).unwrap();
+    source.add(sender);
+    let mut link = Link {
+        credit: 10,
+        ..Default::default()
+    };
+    iface(a.ip()).poll(NOW, &mut link, &mut source);
+    let packet = link.tx.pop_front().unwrap();
+    link.rx.extend(std::iter::repeat_n(packet, 10));
+    let first = server.poll(NOW, &mut link, &mut sockets);
+    assert!(first.udp_pressure);
+    assert_eq!(first.received, 1);
+    server.poll(NOW, &mut link, &mut sockets);
+    server.poll(NOW, &mut link, &mut sockets);
+    assert_eq!(link.tx.len(), 1);
+    assert_eq!(link.rx.len(), 9);
+}

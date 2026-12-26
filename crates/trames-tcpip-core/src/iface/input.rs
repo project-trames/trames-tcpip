@@ -2,6 +2,10 @@ use super::{table::Key, *};
 use crate::socket::{affinity, udp};
 use crate::wire::{icmp, transport};
 
+fn valid_source(ip: IpAddr) -> bool {
+    !ip.is_multicast() && !ip.is_unspecified() && !matches!(ip, IpAddr::V4(a) if a.is_broadcast())
+}
+
 impl Interface {
     pub(super) fn raw_input(
         &mut self,
@@ -55,6 +59,7 @@ impl Interface {
         p: IpPacket<'_>,
         meta: PacketMeta,
         raw: bool,
+        forwarder: &mut Option<&mut dyn Forwarder>,
     ) -> Option<Output> {
         let h = p.header;
         let v4 = h.source.is_ipv4();
@@ -88,11 +93,49 @@ impl Interface {
                 Err(_) if v4 => self.cx.counters.udp_rcvbuf_errors += 1,
                 _ => {}
             }
+            self.cx.udp_pressure |= !socket.receive_room(message.payload.len());
             return None;
         }
         if h.destination.is_multicast() || matches!(h.destination,IpAddr::V4(a) if a.is_broadcast())
         {
             return None;
+        }
+        if let Some(handler) = forwarder {
+            if !sockets.has_room() || !valid_source(h.source) {
+                return None;
+            }
+            let flow = Flow {
+                source: peer,
+                destination: local,
+                meta,
+            };
+            match handler.udp(flow, message) {
+                Decision::Drop => return None,
+                Decision::Reject => {}
+                Decision::Accept(mut socket) => {
+                    socket.bind(local).ok()?;
+                    socket.set_ingress_device(meta.ingress_index);
+                    socket.set_receive_peer(Some(peer));
+                    match socket.deliver(
+                        peer,
+                        local,
+                        meta,
+                        p.payload,
+                        (self.cx.config.receive_clock)(),
+                    ) {
+                        Ok(true) => {
+                            if let Some(token) = socket.reader {
+                                self.cx.udp_ready.push(token);
+                            }
+                            let h = sockets.add(Socket::Udp(socket));
+                            handler.opened(flow, ip::UDP, h);
+                        }
+                        Err(_) if v4 => self.cx.counters.udp_rcvbuf_errors += 1,
+                        _ => {}
+                    }
+                    return None;
+                }
+            }
         }
         if v4 {
             self.cx.counters.udp_no_ports += 1;
@@ -220,6 +263,7 @@ impl Interface {
         sockets: &mut SocketSet<'_>,
         p: IpPacket<'_>,
         meta: PacketMeta,
+        forwarder: &mut Option<&mut dyn Forwarder>,
     ) -> Option<Output> {
         use crate::socket::tcp;
         use transport::{ACK, RST, SYN, Tcp};
@@ -230,8 +274,8 @@ impl Interface {
         let seg = Tcp::parse(p.payload).ok()?;
         if seg.src_port == 0
             || seg.dst_port == 0
-            || h.destination.is_multicast()
-            || h.source.is_multicast()
+            || !valid_source(h.destination)
+            || !valid_source(h.source)
         {
             return None;
         }
@@ -270,6 +314,38 @@ impl Interface {
                 .get_mut::<tcp::Socket>(handle)
                 .input(&mut self.cx, local, peer, seg, p.payload);
             return None;
+        }
+        if let Some(handler) = forwarder
+            && seg.has(SYN)
+            && !seg.has(ACK | RST | transport::FIN)
+        {
+            if !sockets.has_room() {
+                return None;
+            }
+            let flow = Flow {
+                source: peer,
+                destination: local,
+                meta,
+            };
+            match handler.tcp(flow, seg) {
+                Decision::Drop => return None,
+                Decision::Reject => {}
+                Decision::Accept(mut socket) => {
+                    socket.listen(local).ok()?;
+                    socket.set_bind_priority(meta.ingress_index, 0, true);
+                    socket.input(&mut self.cx, local, peer, seg, p.payload);
+                    if socket.state() != tcp::State::SynReceived {
+                        return None;
+                    }
+                    socket.detach_listener();
+                    let handle = sockets.add(Socket::Tcp(socket));
+                    sockets
+                        .get_mut::<tcp::Socket>(handle)
+                        .observe_io(Some(handle));
+                    handler.opened(flow, ip::TCP, handle);
+                    return None;
+                }
+            }
         }
         let reply = seg.reset()?;
         let envelope = IpHeader::new(h.destination, h.source, ip::TCP);

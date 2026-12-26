@@ -1,5 +1,7 @@
 //! IP interface driven by packets, endpoint operations and protocol deadlines.
+mod forwarder;
 mod fragment;
+pub use forwarder::{Decision, Flow, Forwarder};
 mod input;
 mod table;
 use crate::{
@@ -89,6 +91,7 @@ pub struct Context {
     pub(crate) counters: TransportCounters,
     addresses: Vec<IpCidr>,
     udp_ready: Vec<u64>,
+    udp_pressure: bool,
     tcp_ready: Vec<SocketHandle>,
     filled: Vec<SocketAddr>,
 }
@@ -136,6 +139,9 @@ pub struct Progress {
     pub transmitted: usize,
     pub blocked: bool,
     pub budget_exhausted: bool,
+    /// At least one UDP queue could not hold another datagram of the same
+    /// size. A caller sharing an IO turn with readers can let them drain.
+    pub udp_pressure: bool,
 }
 pub struct Interface {
     cx: Context,
@@ -160,6 +166,7 @@ impl Interface {
                 counters: TransportCounters::default(),
                 addresses: Vec::new(),
                 udp_ready: Vec::new(),
+                udp_pressure: false,
                 tcp_ready: Vec::new(),
                 filled: Vec::new(),
             },
@@ -247,7 +254,28 @@ impl Interface {
         device: &mut impl Device,
         sockets: &mut SocketSet<'_>,
     ) -> Progress {
+        self.exchange(now, device, sockets, None)
+    }
+    /// Offer unmatched TCP SYNs and UDP datagrams to caller-controlled
+    /// admission. Nonlocal destinations still require explicit set_any_ip.
+    pub fn poll_with_forwarder(
+        &mut self,
+        now: Instant,
+        device: &mut impl Device,
+        sockets: &mut SocketSet<'_>,
+        forwarder: &mut dyn Forwarder,
+    ) -> Progress {
+        self.exchange(now, device, sockets, Some(forwarder))
+    }
+    fn exchange(
+        &mut self,
+        now: Instant,
+        device: &mut impl Device,
+        sockets: &mut SocketSet<'_>,
+        mut forwarder: Option<&mut dyn Forwarder>,
+    ) -> Progress {
         self.cx.now = now;
+        self.cx.udp_pressure = false;
         self.cx.mtu = device.mtu().min(65535);
         self.reassembly.expire(now);
         let mut progress = Progress::default();
@@ -284,7 +312,9 @@ impl Interface {
             self.prefer_output = incoming.is_some();
             let output = if let Some((p, meta)) = incoming {
                 progress.received += 1;
-                self.input(sockets, p, meta)
+                let result = self.input(sockets, p, meta, &mut forwarder);
+                progress.udp_pressure = self.cx.udp_pressure;
+                result
             } else if let Some((_handle, s)) = sockets.pop_due(now) {
                 match s {
                     Socket::Tcp(s) => s.output(&mut self.cx),
@@ -330,6 +360,7 @@ impl Interface {
         sockets: &mut SocketSet<'_>,
         mut bytes: Vec<u8>,
         mut meta: PacketMeta,
+        forwarder: &mut Option<&mut dyn Forwarder>,
     ) -> Option<Output> {
         let mut p = IpPacket::parse(&bytes).ok()?;
         if !p.valid_checksum() || (!self.any_ip && !self.cx.local(p.header.destination)) {
@@ -348,8 +379,8 @@ impl Interface {
         meta.hop_limit = Some(p.header.hop_limit);
         let raw = self.raw_input(sockets, &bytes, p.header, meta);
         match p.header.protocol {
-            ip::TCP => self.tcp_input(sockets, p, meta),
-            ip::UDP => self.udp_input(sockets, p, meta, raw),
+            ip::TCP => self.tcp_input(sockets, p, meta, forwarder),
+            ip::UDP => self.udp_input(sockets, p, meta, raw, forwarder),
             ip::ICMP if p.header.source.is_ipv4() => self.icmp_input(sockets, p, meta),
             ip::ICMPV6 if p.header.source.is_ipv6() => self.icmp_input(sockets, p, meta),
             _ => None,

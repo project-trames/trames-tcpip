@@ -34,6 +34,7 @@ pub(super) struct Receive {
     clamp: usize,
     /// Remaining credit in the most recently advertised window.
     pub credit: usize,
+    zero_advertised: bool,
     pub shift: u8,
 }
 impl Receive {
@@ -91,16 +92,25 @@ impl Receive {
     pub fn window(&self, syn: bool) -> u16 {
         let scale = if syn { 0 } else { self.shift };
         let free = self.available() >> scale;
-        let reserved = self.credit.div_ceil(1 << scale);
+        // Rounding the remaining credit up on *every* ACK grants new
+        // bytes forever to a sender writing less than one scale unit.
+        // Remember the old right edge locally even when it cannot be
+        // represented exactly in this advertisement.
+        let reserved = self.credit >> scale;
         free.max(reserved).min(65535) as u16
     }
     pub fn advertised(&mut self, window: u16, syn: bool) {
-        self.credit = usize::from(window) << if syn { 0 } else { self.shift };
+        self.zero_advertised = window == 0;
+        self.credit = self
+            .credit
+            .max(usize::from(window) << if syn { 0 } else { self.shift });
     }
     pub fn window_update(&self, mss: usize) -> bool {
         let new = usize::from(self.window(false)) << self.shift;
         new > self.credit
-            && (self.credit == 0 || new - self.credit >= mss.min(self.budget / 2).max(1))
+            && (self.zero_advertised
+                || self.credit == 0
+                || new - self.credit >= mss.min(self.budget / 2).max(1))
     }
     pub fn ack(&self) -> u32 {
         self.base
@@ -297,5 +307,37 @@ impl Receive {
             }
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn scaled_window_shrink_preserves_the_old_edge_without_granting_more_bytes() {
+        let mut rx = Receive::new(16);
+        rx.start(u32::MAX - 4);
+        rx.shift = 3;
+        rx.advertised(2, false);
+        rx.resize(1);
+        for left in (0..16).rev() {
+            let packet = Tcp {
+                seq: rx.ack(),
+                payload: b"x",
+                ..Tcp::default()
+            };
+            assert!(rx.in_window(packet));
+            rx.accept(packet, 0);
+            rx.advertised(rx.window(false), false);
+            assert_eq!(rx.credit, left);
+        }
+        assert!(!rx.in_window(Tcp {
+            seq: rx.ack(),
+            payload: b"x",
+            ..Tcp::default()
+        }));
+        rx.resize(24);
+        assert!(rx.window_update(1460));
+        assert_eq!(rx.window(false), 1);
     }
 }

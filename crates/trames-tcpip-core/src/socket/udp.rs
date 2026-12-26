@@ -247,6 +247,9 @@ impl Socket {
         )?;
         Ok(true)
     }
+    pub(crate) fn receive_room(&self, n: usize) -> bool {
+        self.rx.admits(n)
+    }
     pub(crate) fn pending(&self) -> bool {
         !self.tx.is_empty()
     }

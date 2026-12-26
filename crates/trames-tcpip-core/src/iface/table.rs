@@ -36,7 +36,7 @@ struct Entry {
     key: Option<Key>,
     listener: Option<Key>,
     work: Option<(Instant, u64)>,
-    touched: bool,
+    touched: Option<usize>,
 }
 #[derive(Debug, Default)]
 pub struct SocketStorage(Option<Entry>, u64);
@@ -100,7 +100,7 @@ impl<'a> SocketSet<'a> {
                 e.key = None;
                 e.listener = None;
                 e.work = None;
-                e.touched = true;
+                e.touched = Some(set.touched.len());
                 set.touched.push(SocketHandle(i, slot.1));
                 set.free.remove(&i);
             }
@@ -124,7 +124,7 @@ impl<'a> SocketSet<'a> {
             key: None,
             listener: None,
             work: None,
-            touched: true,
+            touched: Some(self.touched.len()),
         });
         self.touched.push(h);
         h
@@ -156,6 +156,12 @@ impl<'a> SocketSet<'a> {
     pub fn remove(&mut self, h: SocketHandle) -> Socket {
         assert_eq!(self.slots[h.0].1, h.1, "stale socket handle");
         let entry = self.slots[h.0].0.take().expect("socket already removed");
+        if let Some(i) = entry.touched {
+            self.touched.swap_remove(i);
+            if let Some(next) = self.touched.get(i) {
+                self.slots[next.0].0.as_mut().unwrap().touched = Some(i);
+            }
+        }
         if let Some((at, order)) = entry.work {
             self.queue.remove(&(at, order, h));
         }
@@ -182,8 +188,8 @@ impl<'a> SocketSet<'a> {
     pub fn get_mut<T: TypedSocket>(&mut self, h: SocketHandle) -> &mut T {
         assert_eq!(self.slots[h.0].1, h.1, "stale socket handle");
         let entry = self.slots[h.0].0.as_mut().expect("vacant socket slot");
-        if !entry.touched {
-            entry.touched = true;
+        if entry.touched.is_none() {
+            entry.touched = Some(self.touched.len());
             self.touched.push(h);
         }
         T::get_mut(&mut entry.socket).expect("wrong socket type")
@@ -199,8 +205,8 @@ impl<'a> SocketSet<'a> {
         self.slots.iter_mut().enumerate().filter_map(move |(i, s)| {
             let e = s.0.as_mut()?;
             let h = SocketHandle(i, s.1);
-            if !e.touched {
-                e.touched = true;
+            if e.touched.is_none() {
+                e.touched = Some(touched.len());
                 touched.push(h);
             }
             Some((h, &mut e.socket))
@@ -234,16 +240,9 @@ impl<'a> SocketSet<'a> {
     }
     pub(super) fn reconcile(&mut self, now: Instant) {
         while let Some(h) = self.touched.pop() {
-            if self.slots[h.0].1 != h.1 {
-                continue;
-            }
-            let Some(e) = self.slots[h.0].0.as_mut() else {
-                continue;
-            };
-            if !e.touched {
-                continue;
-            }
-            e.touched = false;
+            let e = self.slots[h.0].0.as_mut().unwrap();
+            debug_assert_eq!(e.touched, Some(self.touched.len()));
+            e.touched = None;
             let mut listener = None;
             let (key, at) = match &mut e.socket {
                 Socket::Tcp(s) => {
@@ -311,7 +310,7 @@ impl<'a> SocketSet<'a> {
         let (_, _, h) = self.queue.pop_first()?;
         let e = self.slots[h.0].0.as_mut().unwrap();
         e.work = None;
-        e.touched = true;
+        e.touched = Some(self.touched.len());
         self.touched.push(h);
         Some((h, &mut e.socket))
     }

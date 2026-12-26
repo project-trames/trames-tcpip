@@ -224,6 +224,12 @@ impl Socket {
         self.specific = b.addr.is_some_and(|a| !a.is_unspecified());
         Ok(())
     }
+    // A forwarded stream represents one tuple. On timeout or reset there
+    // is no listening slot to restore.
+    pub(crate) fn detach_listener(&mut self) {
+        self.binding = Binding::default();
+        self.queued = false;
+    }
     pub fn listen_queued(&mut self, local: SocketAddr, capacity: usize) -> Result<()> {
         let specific = self.specific;
         self.listen(local)?;
@@ -232,7 +238,9 @@ impl Socket {
         self.backlog = capacity;
         Ok(())
     }
-    pub fn set_linux_binding(&mut self, device: u32, rank: u64, specific: bool) {
+    /// Scope a stream to a device, assign the listener's stable affinity
+    /// key, and preserve specificity across wildcard expansion.
+    pub fn set_bind_priority(&mut self, device: u32, rank: u64, specific: bool) {
         self.device = device;
         self.rank = rank;
         self.specific = specific;
@@ -303,7 +311,9 @@ impl Socket {
         self.state = State::SynSent;
         self.sack = cx.sack;
         self.last_rx = cx.now;
-        self.handshake_until = Some(cx.now + self.syn_timeout);
+        // The interface clock reflects its last poll. An idle interface
+        // may not have needed a turn for much longer than the SYN timeout.
+        self.handshake_until = None;
         cx.counters.active_opens += 1;
         Ok(())
     }
@@ -357,7 +367,7 @@ impl Socket {
         self.tx.una = seq.wrapping_add(1);
     }
     pub fn timeout(&self) -> Option<Duration> {
-        self.handshake_until.map(|_| self.syn_timeout)
+        matches!(self.state, State::SynSent | State::SynReceived).then_some(self.syn_timeout)
     }
     pub fn set_syn_retries(&mut self, n: u8) {
         self.syn_retries = n;
@@ -366,11 +376,17 @@ impl Socket {
         self.syn_timeout = d;
     }
     pub fn set_user_timeout(&mut self, t: Option<Duration>) {
-        self.user_timeout = t;
+        self.user_timeout = t.filter(|d| !d.is_zero());
     }
     pub fn set_keep_alive(&mut self, t: Option<Duration>) {
-        self.keep_alive = t.filter(|d| !d.is_zero());
-        self.probe = None;
+        let interval = t.filter(|d| !d.is_zero());
+        if interval == self.keep_alive {
+            return;
+        }
+        self.keep_alive = interval;
+        if self.probe.take().is_some() && !self.tx.outstanding() && self.tx.blocked.is_none() {
+            self.tx.stall = None;
+        }
     }
     pub fn set_nagle_enabled(&mut self, enabled: bool) {
         self.nagle = enabled;

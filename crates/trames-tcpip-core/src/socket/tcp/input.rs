@@ -98,9 +98,11 @@ impl Socket {
         }
         if self.tx.window != 0 {
             self.tx.blocked = None;
-            if !self.tx.outstanding() {
-                self.tx.stall = None;
-            }
+        }
+        // A reply to a keepalive is progress even at zero window. A
+        // pending zero-window write, however, still has a delivery stall.
+        if !self.tx.outstanding() && self.tx.blocked.is_none() {
+            self.tx.stall = None;
         }
         if let Some(&(left, right)) = t.options.sack.first()
             && left != right
@@ -228,7 +230,7 @@ impl Socket {
                     }
                     return;
                 }
-                if !t.has(SYN) {
+                if !t.has(SYN) || t.has(FIN) {
                     return;
                 }
                 self.handshake_options(cx, t);

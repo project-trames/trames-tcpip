@@ -383,3 +383,76 @@ fn stale_notifications_do_not_match_a_recycled_slot() {
     assert_eq!(a.set.tcp_flow(Instant::ZERO, own, peer, 0), None);
     assert_eq!(a.deadline(0), None);
 }
+
+#[test]
+fn user_timeout_tracks_probes_and_a_blocked_window_but_not_idle_time() {
+    let (mut a, mut b) = connected(false, 4096);
+    let user = Some(Duration::from_millis(80));
+    a.socket().set_user_timeout(user);
+    assert_eq!(a.deadline(10), None);
+    a.socket().set_keep_alive(Some(Duration::from_millis(100)));
+    let first = a.deadline(10).unwrap();
+    a.send(&mut b, first);
+    b.send(&mut a, first + 1);
+    a.poll(first + 2);
+    let second = a.deadline(first + 2).unwrap();
+    assert_eq!(second, first + 102);
+    a.poll(second);
+    assert_eq!(a.deadline(second), Some(second + 80));
+    a.socket().set_keep_alive(None);
+    assert_eq!(a.deadline(second), None);
+    a.poll(second + 500);
+    assert_eq!(a.socket().state(), State::Established);
+
+    let (mut a, mut b) = connected(false, 1024);
+    a.socket().set_user_timeout(user);
+    a.socket().send_slice(&[5; 1025]).unwrap();
+    a.send(&mut b, 10);
+    b.send(&mut a, 11);
+    a.poll(12);
+    assert_eq!(a.socket().send_queue(), 1);
+    assert_eq!(a.deadline(12), Some(92));
+    a.poll(91);
+    assert_eq!(a.socket().state(), State::Established);
+    a.poll(92);
+    assert_eq!(a.socket().failure(), Some(Failure::TimedOut));
+}
+
+#[test]
+fn lost_window_update_recovers_from_a_persist_probe() {
+    let (mut a, mut b) = connected(true, 1024);
+    a.socket().send_slice(&[1; 1025]).unwrap();
+    a.send(&mut b, 10);
+    b.send(&mut a, 11);
+    a.poll(12);
+    let deadline = a.deadline(12).unwrap();
+    b.socket().discard_received(1024).unwrap();
+    b.poll(13);
+    assert_eq!(b.link.tx.len(), 1);
+    b.link.tx.clear();
+    a.send(&mut b, deadline);
+    assert_eq!(b.link.rx.len(), 1);
+    b.send(&mut a, deadline + 1);
+    a.send(&mut b, deadline + 2);
+    b.send(&mut a, deadline + 3);
+    b.send(&mut a, deadline + 13);
+    a.poll(deadline + 14);
+    assert_eq!(b.socket().peek(1).unwrap(), b"\x01");
+    assert_eq!(a.socket().send_queue(), 0);
+    assert_eq!(a.deadline(deadline + 14), None);
+}
+
+#[test]
+fn an_idle_interface_arms_the_active_timeout_when_it_sends_the_syn() {
+    let (mut a, mut b) = pair(false, 65536);
+    let now = 3_600_000;
+    a.send(&mut b, now);
+    assert_eq!(a.socket().state(), State::SynSent);
+    assert_eq!(a.deadline(now), Some(now + 1000));
+    assert_eq!(segment(&b.link.rx[0]).flags, SYN);
+    b.send(&mut a, now + 1);
+    a.send(&mut b, now + 2);
+    b.poll(now + 3);
+    assert!(b.socket().accept_ready());
+    assert_eq!(a.deadline(now + 3), None);
+}

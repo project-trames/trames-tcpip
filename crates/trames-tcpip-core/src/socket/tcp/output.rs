@@ -176,6 +176,7 @@ impl Socket {
                 cx.counters.syn_retrans += 1;
                 cx.counters.retrans_segs += 1;
             } else {
+                self.handshake_until.get_or_insert(now + self.syn_timeout);
                 self.path.sent(self.tx.una, now);
             }
             self.syn_count = self.syn_count.saturating_add(1);
