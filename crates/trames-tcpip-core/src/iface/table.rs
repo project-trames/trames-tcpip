@@ -1,0 +1,246 @@
+//! Slot storage, demultiplexing indexes and the ordered work queue.
+//! A caller can change a binding through a mutable socket borrow. Remember
+//! the touched slot and reconcile its keys before processing the next packet.
+use crate::{
+    socket::{Socket, TypedSocket},
+    time::Instant,
+};
+use alloc::{
+    boxed::Box,
+    collections::{BTreeMap, BTreeSet},
+    vec::Vec,
+};
+use core::ops::{Deref, DerefMut};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
+pub struct SocketHandle(usize);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Key {
+    Datagram(u16),
+    Raw(bool, u8),
+    Echo(u16),
+}
+
+#[derive(Debug)]
+struct Entry {
+    socket: Socket,
+    key: Option<Key>,
+    work: Option<(Instant, u64)>,
+    touched: bool,
+}
+#[derive(Debug, Default)]
+pub struct SocketStorage(Option<Box<Entry>>);
+impl SocketStorage {
+    pub const EMPTY: Self = Self(None);
+}
+
+pub enum Slots<'a> {
+    Owned(Vec<SocketStorage>),
+    Borrowed(&'a mut [SocketStorage]),
+}
+impl From<Vec<SocketStorage>> for Slots<'_> {
+    fn from(items: Vec<SocketStorage>) -> Self {
+        Self::Owned(items)
+    }
+}
+impl<'a> From<&'a mut [SocketStorage]> for Slots<'a> {
+    fn from(items: &'a mut [SocketStorage]) -> Self {
+        Self::Borrowed(items)
+    }
+}
+impl Deref for Slots<'_> {
+    type Target = [SocketStorage];
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Self::Owned(v) => v,
+            Self::Borrowed(v) => v,
+        }
+    }
+}
+impl DerefMut for Slots<'_> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        match self {
+            Self::Owned(v) => v,
+            Self::Borrowed(v) => v,
+        }
+    }
+}
+pub struct SocketSet<'a> {
+    slots: Slots<'a>,
+    free: BTreeSet<usize>,
+    index: BTreeMap<Key, BTreeSet<SocketHandle>>,
+    touched: Vec<SocketHandle>,
+    queue: BTreeSet<(Instant, u64, SocketHandle)>,
+    order: u64,
+}
+impl<'a> SocketSet<'a> {
+    pub fn new(slots: impl Into<Slots<'a>>) -> Self {
+        let slots = slots.into();
+        let free = (0..slots.len()).collect();
+        let mut set = Self {
+            slots,
+            free,
+            index: BTreeMap::new(),
+            touched: Vec::new(),
+            queue: BTreeSet::new(),
+            order: 0,
+        };
+        for (i, slot) in set.slots.iter_mut().enumerate() {
+            if let Some(e) = &mut slot.0 {
+                e.key = None;
+                e.work = None;
+                e.touched = true;
+                set.touched.push(SocketHandle(i));
+                set.free.remove(&i);
+            }
+        }
+        set
+    }
+    /// A handle is valid until removal. All queued work is retired before
+    /// recycling the slot.
+    pub fn add(&mut self, socket: impl Into<Socket>) -> SocketHandle {
+        let i = self.free.pop_first().unwrap_or_else(|| {
+            let Slots::Owned(items) = &mut self.slots else {
+                panic!("no available socket slots")
+            };
+            items.push(SocketStorage::EMPTY);
+            items.len() - 1
+        });
+        let h = SocketHandle(i);
+        self.slots[i].0 = Some(Box::new(Entry {
+            socket: socket.into(),
+            key: None,
+            work: None,
+            touched: true,
+        }));
+        self.touched.push(h);
+        h
+    }
+    fn unlink(&mut self, key: Key, h: SocketHandle) {
+        if let Some(group) = self.index.get_mut(&key) {
+            group.remove(&h);
+            if group.is_empty() {
+                self.index.remove(&key);
+            }
+        }
+    }
+    pub fn remove(&mut self, h: SocketHandle) -> Socket {
+        let entry = self.slots[h.0].0.take().expect("socket already removed");
+        if let Some((at, order)) = entry.work {
+            self.queue.remove(&(at, order, h));
+        }
+        if let Some(key) = entry.key {
+            self.unlink(key, h);
+        }
+        self.free.insert(h.0);
+        entry.socket
+    }
+    pub fn get<T: TypedSocket>(&self, h: SocketHandle) -> &T {
+        T::get(
+            &self.slots[h.0]
+                .0
+                .as_ref()
+                .expect("vacant socket slot")
+                .socket,
+        )
+        .expect("wrong socket type")
+    }
+    pub fn get_mut<T: TypedSocket>(&mut self, h: SocketHandle) -> &mut T {
+        let entry = self.slots[h.0].0.as_mut().expect("vacant socket slot");
+        if !entry.touched {
+            entry.touched = true;
+            self.touched.push(h);
+        }
+        T::get_mut(&mut entry.socket).expect("wrong socket type")
+    }
+    pub fn iter(&self) -> impl Iterator<Item = (SocketHandle, &Socket)> {
+        self.slots
+            .iter()
+            .enumerate()
+            .filter_map(|(i, s)| Some((SocketHandle(i), &s.0.as_ref()?.socket)))
+    }
+    pub fn iter_mut(&mut self) -> impl Iterator<Item = (SocketHandle, &mut Socket)> {
+        let touched = &mut self.touched;
+        self.slots.iter_mut().enumerate().filter_map(move |(i, s)| {
+            let e = s.0.as_mut()?;
+            let h = SocketHandle(i);
+            if !e.touched {
+                e.touched = true;
+                touched.push(h);
+            }
+            Some((h, &mut e.socket))
+        })
+    }
+    pub(super) fn candidates(&self, key: Key) -> impl Iterator<Item = SocketHandle> + '_ {
+        self.index.get(&key).into_iter().flatten().copied()
+    }
+    pub(super) fn reconcile(&mut self, now: Instant) {
+        while let Some(h) = self.touched.pop() {
+            let Some(e) = self.slots[h.0].0.as_mut() else {
+                continue;
+            };
+            if !e.touched {
+                continue;
+            }
+            e.touched = false;
+            let (key, at) = match &e.socket {
+                Socket::Udp(s) => (
+                    Some(s.endpoint().port)
+                        .filter(|p| *p != 0)
+                        .map(Key::Datagram),
+                    s.pending().then_some(now),
+                ),
+                Socket::Raw(s) => (
+                    Some(Key::Raw(s.ipv6, s.protocol)),
+                    s.pending().then_some(now),
+                ),
+                Socket::Icmp(s) => (s.ident.map(Key::Echo), s.pending().then_some(now)),
+            };
+            let old = core::mem::replace(&mut e.key, key);
+            if e.work.map(|w| w.0) != at {
+                if let Some((at, k)) = e.work.take() {
+                    self.queue.remove(&(at, k, h));
+                }
+                if let Some(at) = at {
+                    self.order = self.order.wrapping_add(1);
+                    e.work = Some((at, self.order));
+                    self.queue.insert((at, self.order, h));
+                }
+            }
+            if old != key {
+                if let Some(k) = old {
+                    self.unlink(k, h);
+                }
+                if let Some(k) = key {
+                    self.index.entry(k).or_default().insert(h);
+                }
+            }
+        }
+    }
+    pub(super) fn deadline(&self) -> Option<Instant> {
+        self.queue.first().map(|item| item.0)
+    }
+    pub(super) fn pop_due(&mut self, now: Instant) -> Option<(SocketHandle, &mut Socket)> {
+        if self.deadline()? > now {
+            return None;
+        }
+        let (_, _, h) = self.queue.pop_first()?;
+        let e = self.slots[h.0].0.as_mut().unwrap();
+        e.work = None;
+        e.touched = true;
+        self.touched.push(h);
+        Some((h, &mut e.socket))
+    }
+}
+
+impl SocketSet<'_> {
+    /// Receive-only deliveries do not affect bindings or protocol deadlines.
+    pub(super) fn deliver(&mut self, key: Key, mut f: impl FnMut(&mut Socket)) {
+        if let Some(group) = self.index.get(&key) {
+            for h in group {
+                f(&mut self.slots[h.0].0.as_mut().unwrap().socket);
+            }
+        }
+    }
+}

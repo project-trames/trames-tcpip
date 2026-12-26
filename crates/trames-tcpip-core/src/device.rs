@@ -9,6 +9,8 @@ pub struct PacketMeta {
     pub hop_limit: Option<u8>,
     pub traffic_class: u8,
     pub dont_fragment: bool,
+    pub route_admits_jumbo: bool,
+    pub omit_udp_checksum: bool,
 }
 
 /// A device transfers ownership of datagrams. A failed transmit must return

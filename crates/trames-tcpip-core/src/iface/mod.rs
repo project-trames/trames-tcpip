@@ -1,0 +1,293 @@
+//! IP interface driven by packets, endpoint operations and protocol deadlines.
+mod fragment;
+mod input;
+mod table;
+use crate::{
+    device::{Device, PacketMeta},
+    socket::Socket,
+    time::Instant,
+    wire::ip::{self, IpHeader, IpPacket},
+};
+use alloc::{vec, vec::Vec};
+use core::net::{IpAddr, SocketAddr};
+pub use table::{SocketHandle, SocketSet, SocketStorage};
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TransportCounters {
+    pub active_opens: u64,
+    pub passive_opens: u64,
+    pub attempt_fails: u64,
+    pub estab_resets: u64,
+    pub in_segs: u64,
+    pub out_segs: u64,
+    pub out_rsts: u64,
+    pub retrans_segs: u64,
+    pub orig_data_sent: u64,
+    pub syn_retrans: u64,
+    pub dsack_recv: u64,
+    pub dsack_ofo_recv: u64,
+    pub udp_in: u64,
+    pub udp_out: u64,
+    pub udp_no_ports: u64,
+    pub udp_rcvbuf_errors: u64,
+    pub udp_invalid: u64,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct IpCidr {
+    addr: IpAddr,
+    prefix: u8,
+}
+impl IpCidr {
+    pub fn new(addr: IpAddr, prefix: u8) -> Self {
+        assert!(prefix <= if addr.is_ipv4() { 32 } else { 128 });
+        Self { addr, prefix }
+    }
+    pub fn address(&self) -> IpAddr {
+        self.addr
+    }
+    pub fn prefix_len(&self) -> u8 {
+        self.prefix
+    }
+    fn contains(self, ip: IpAddr) -> bool {
+        let same = match (self.addr, ip) {
+            (IpAddr::V4(a), IpAddr::V4(b)) => (a.to_bits() ^ b.to_bits()).leading_zeros(),
+            (IpAddr::V6(a), IpAddr::V6(b)) => (a.to_bits() ^ b.to_bits()).leading_zeros(),
+            _ => return false,
+        };
+        same >= u32::from(self.prefix)
+    }
+}
+/// Independent monotonic and civil clocks keep timeout processing stable
+/// across wall-clock changes. Supply a distinct random seed per interface.
+pub struct Config {
+    pub receive_clock: fn() -> u64,
+    pub random_seed: u64,
+    pub reassembly_bytes: usize,
+    /// Maximum device operations per poll, including memory loopbacks.
+    pub batch: usize,
+}
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            receive_clock: || 0,
+            random_seed: 0,
+            reassembly_bytes: 4 * 1024 * 1024,
+            batch: 256,
+        }
+    }
+}
+pub struct Context {
+    pub(crate) now: Instant,
+    pub(crate) config: Config,
+    pub(crate) counters: TransportCounters,
+    addresses: Vec<IpCidr>,
+    udp_ready: Vec<u64>,
+    tcp_ready: Vec<SocketHandle>,
+    filled: Vec<SocketAddr>,
+}
+impl Context {
+    pub fn source_for(&self, peer: IpAddr) -> Option<IpAddr> {
+        self.addresses
+            .iter()
+            .filter(|c| {
+                c.addr.is_ipv4() == peer.is_ipv4() && c.addr.is_loopback() == peer.is_loopback()
+            })
+            .max_by_key(|c| {
+                if c.contains(peer) {
+                    u16::from(c.prefix) + 1
+                } else {
+                    0
+                }
+            })
+            .map(|c| c.addr)
+    }
+    fn local(&self, ip: IpAddr) -> bool {
+        self.addresses
+            .iter()
+            .any(|a| a.addr == ip || a.addr.is_loopback() && ip.is_loopback() && a.contains(ip))
+    }
+}
+type Output = (Vec<u8>, PacketMeta);
+
+#[derive(Default, Debug, Clone, Copy)]
+pub struct Progress {
+    pub received: usize,
+    pub transmitted: usize,
+    pub blocked: bool,
+    pub budget_exhausted: bool,
+}
+pub struct Interface {
+    cx: Context,
+    any_ip: bool,
+    retry: Option<Output>,
+    fragments: Option<fragment::Transmit>,
+    reassembly: fragment::Reassembly,
+    serial: u32,
+    more: bool,
+}
+impl Interface {
+    pub fn new(config: Config, now: Instant) -> Self {
+        let serial = config.random_seed as u32;
+        Self {
+            cx: Context {
+                now,
+                config,
+                counters: TransportCounters::default(),
+                addresses: Vec::new(),
+                udp_ready: Vec::new(),
+                tcp_ready: Vec::new(),
+                filled: Vec::new(),
+            },
+            any_ip: false,
+            retry: None,
+            fragments: None,
+            serial,
+            reassembly: fragment::Reassembly::default(),
+            more: false,
+        }
+    }
+    pub fn context(&mut self) -> &mut Context {
+        &mut self.cx
+    }
+    pub fn set_any_ip(&mut self, enabled: bool) {
+        self.any_ip = enabled;
+    }
+    pub fn ip_addrs(&self) -> &[IpCidr] {
+        &self.cx.addresses
+    }
+    pub fn update_ip_addrs(&mut self, f: impl FnOnce(&mut Vec<IpCidr>)) {
+        f(&mut self.cx.addresses);
+    }
+    pub fn transport_counters(&self) -> TransportCounters {
+        self.cx.counters
+    }
+    pub fn record_udp_read_v4(&mut self) {
+        self.cx.counters.udp_in += 1;
+    }
+    pub fn drain_udp_readable(&mut self) -> impl Iterator<Item = u64> + '_ {
+        self.cx.udp_ready.drain(..)
+    }
+    pub fn drain_tcp_ready(&mut self) -> impl Iterator<Item = SocketHandle> + '_ {
+        self.cx.tcp_ready.drain(..)
+    }
+    pub fn pop_filled_listener(&mut self) -> Option<SocketAddr> {
+        self.cx.filled.pop()
+    }
+    pub fn poll_at(&mut self, now: Instant, sockets: &mut SocketSet<'_>) -> Option<Instant> {
+        sockets.reconcile(now);
+        if self.more || self.retry.is_some() || self.fragments.is_some() {
+            return Some(now);
+        }
+        sockets
+            .deadline()
+            .into_iter()
+            .chain(self.reassembly.deadline())
+            .min()
+    }
+
+    /// Exchange a bounded batch. On backpressure the interface owns exactly
+    /// one pending transmission. Resume when the device is writable.
+    pub fn poll(
+        &mut self,
+        now: Instant,
+        device: &mut impl Device,
+        sockets: &mut SocketSet<'_>,
+    ) -> Progress {
+        self.cx.now = now;
+        self.reassembly.expire(now);
+        let mut progress = Progress::default();
+        let limit = self.cx.config.batch.max(1);
+        self.more = false;
+        sockets.reconcile(now);
+        for _ in 0..limit {
+            if let Some((bytes, meta)) = self.retry.take() {
+                match device.transmit(bytes, meta) {
+                    Ok(()) => progress.transmitted += 1,
+                    Err(p) => {
+                        self.retry = Some((p, meta));
+                        progress.blocked = true;
+                        return progress;
+                    }
+                }
+                continue;
+            }
+            if let Some(f) = &mut self.fragments {
+                let (p, meta, more) = f.next();
+                if !more {
+                    self.fragments = None;
+                }
+                self.retry = Some((p, meta));
+                continue;
+            }
+            let output = if let Some((p, meta)) = device.receive() {
+                progress.received += 1;
+                self.input(sockets, p, meta)
+            } else if let Some((_handle, s)) = sockets.pop_due(now) {
+                match s {
+                    Socket::Udp(u) => {
+                        let output = u.output(|peer| self.cx.source_for(peer));
+                        if output.as_ref().is_some_and(|(p, _)| p[0] >> 4 == 4) {
+                            self.cx.counters.udp_out += 1;
+                        }
+                        output
+                    }
+                    Socket::Raw(r) => r.output().map(|(mark, p)| {
+                        (
+                            p,
+                            PacketMeta {
+                                mark,
+                                ..Default::default()
+                            },
+                        )
+                    }),
+                    Socket::Icmp(i) => i.output(|peer| self.cx.source_for(peer)),
+                }
+            } else {
+                return progress;
+            };
+            sockets.reconcile(now);
+            if let Some((packet, meta)) = output {
+                if packet.len() > device.mtu() && !meta.route_admits_jumbo {
+                    self.serial = self.serial.wrapping_add(1);
+                    self.fragments =
+                        fragment::Transmit::new(packet, meta, device.mtu(), self.serial);
+                } else {
+                    self.retry = Some((packet, meta));
+                }
+            }
+        }
+        self.more = true;
+        progress.budget_exhausted = true;
+        progress
+    }
+
+    fn input(
+        &mut self,
+        sockets: &mut SocketSet<'_>,
+        mut bytes: Vec<u8>,
+        mut meta: PacketMeta,
+    ) -> Option<Output> {
+        let mut p = IpPacket::parse(&bytes).ok()?;
+        if !p.valid_checksum() || (!self.any_ip && !self.cx.local(p.header.destination)) {
+            return None;
+        }
+        if p.fragment.is_some() {
+            (bytes, meta) =
+                self.reassembly
+                    .receive(p, meta, self.cx.now, self.cx.config.reassembly_bytes)?;
+            p = IpPacket::parse(&bytes).ok()?;
+            if p.fragment.is_some() {
+                return None;
+            }
+        }
+        meta.traffic_class = p.header.traffic_class;
+        meta.hop_limit = Some(p.header.hop_limit);
+        let raw = self.raw_input(sockets, &bytes, p.header, meta);
+        match p.header.protocol {
+            ip::UDP => self.udp_input(sockets, p, meta, raw),
+            ip::ICMP if p.header.source.is_ipv4() => self.icmp_input(sockets, p, meta),
+            ip::ICMPV6 if p.header.source.is_ipv6() => self.icmp_input(sockets, p, meta),
+            _ => None,
+        }
+    }
+}

@@ -4,4 +4,7 @@
 extern crate alloc;
 pub use trames_tcpip_wire as wire;
 pub mod device;
+pub mod iface;
+pub mod socket;
+pub mod storage;
 pub mod time;
