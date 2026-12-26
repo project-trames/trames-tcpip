@@ -79,6 +79,9 @@ impl Default for Config {
 pub struct Context {
     pub(crate) now: Instant,
     pub(crate) config: Config,
+    pub(crate) sack: bool,
+    pub(crate) mtu: usize,
+    seq: u32,
     pub(crate) counters: TransportCounters,
     addresses: Vec<IpCidr>,
     udp_ready: Vec<u64>,
@@ -86,6 +89,20 @@ pub struct Context {
     filled: Vec<SocketAddr>,
 }
 impl Context {
+    pub(crate) fn initial_sequence(&mut self, local: SocketAddr, peer: SocketAddr) -> u32 {
+        self.seq = self.seq.wrapping_add(65537);
+        (crate::socket::affinity(local, peer, self.config.random_seed) as u32)
+            .wrapping_add(self.seq)
+            .wrapping_add((self.now.total_millis() as u32).wrapping_mul(250))
+    }
+    pub(crate) fn ready(&mut self, h: SocketHandle) {
+        if self.tcp_ready.last() != Some(&h) {
+            self.tcp_ready.push(h);
+        }
+    }
+    pub(crate) fn listener_filled(&mut self, local: SocketAddr) {
+        self.filled.push(local);
+    }
     pub fn source_for(&self, peer: IpAddr) -> Option<IpAddr> {
         self.addresses
             .iter()
@@ -130,6 +147,9 @@ impl Interface {
         let serial = config.random_seed as u32;
         Self {
             cx: Context {
+                sack: true,
+                mtu: 1500,
+                seq: 0,
                 now,
                 config,
                 counters: TransportCounters::default(),
@@ -145,6 +165,12 @@ impl Interface {
             reassembly: fragment::Reassembly::default(),
             more: false,
         }
+    }
+    pub fn tcp_sack(&self) -> bool {
+        self.cx.sack
+    }
+    pub fn set_tcp_sack(&mut self, enabled: bool) {
+        self.cx.sack = enabled;
     }
     pub fn context(&mut self) -> &mut Context {
         &mut self.cx
@@ -194,6 +220,7 @@ impl Interface {
         sockets: &mut SocketSet<'_>,
     ) -> Progress {
         self.cx.now = now;
+        self.cx.mtu = device.mtu().min(65535);
         self.reassembly.expire(now);
         let mut progress = Progress::default();
         let limit = self.cx.config.batch.max(1);
@@ -224,6 +251,7 @@ impl Interface {
                 self.input(sockets, p, meta)
             } else if let Some((_handle, s)) = sockets.pop_due(now) {
                 match s {
+                    Socket::Tcp(s) => s.output(&mut self.cx),
                     Socket::Udp(u) => {
                         let output = u.output(|peer| self.cx.source_for(peer));
                         if output.as_ref().is_some_and(|(p, _)| p[0] >> 4 == 4) {
@@ -284,6 +312,7 @@ impl Interface {
         meta.hop_limit = Some(p.header.hop_limit);
         let raw = self.raw_input(sockets, &bytes, p.header, meta);
         match p.header.protocol {
+            ip::TCP => self.tcp_input(sockets, p, meta),
             ip::UDP => self.udp_input(sockets, p, meta, raw),
             ip::ICMP if p.header.source.is_ipv4() => self.icmp_input(sockets, p, meta),
             ip::ICMPV6 if p.header.source.is_ipv6() => self.icmp_input(sockets, p, meta),

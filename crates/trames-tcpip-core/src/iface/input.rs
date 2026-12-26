@@ -213,3 +213,78 @@ impl Interface {
         None
     }
 }
+
+impl Interface {
+    pub(super) fn tcp_input(
+        &mut self,
+        sockets: &mut SocketSet<'_>,
+        p: IpPacket<'_>,
+        meta: PacketMeta,
+    ) -> Option<Output> {
+        use crate::socket::tcp;
+        use transport::{ACK, RST, SYN, Tcp};
+        let h = p.header;
+        if !transport::valid_checksum(h.source, h.destination, ip::TCP, p.payload) {
+            return None;
+        }
+        let seg = Tcp::parse(p.payload).ok()?;
+        if seg.src_port == 0
+            || seg.dst_port == 0
+            || h.destination.is_multicast()
+            || h.source.is_multicast()
+        {
+            return None;
+        }
+        let local = SocketAddr::new(h.destination, seg.dst_port);
+        let peer = SocketAddr::new(h.source, seg.src_port);
+        self.cx.counters.in_segs += 1;
+        let mut owner = sockets
+            .candidates(Key::Stream(local, peer))
+            .find(|&handle| {
+                sockets
+                    .get::<tcp::Socket>(handle)
+                    .accepts_device(meta.ingress_index)
+            });
+        if owner.is_none() && seg.has(SYN) && !seg.has(ACK | RST) {
+            // Include occupied backlog slots in ranking so a saturated
+            // device-specific listener never leaks SYNs to a wildcard bind.
+            let best = sockets
+                .candidates(Key::Listener(local.port()))
+                .filter_map(|handle| {
+                    let s = sockets.get::<tcp::Socket>(handle);
+                    if !s.accepts_device(meta.ingress_index) || !s.listens_on_address(local.ip()) {
+                        return None;
+                    }
+                    let rank = (
+                        s.specific,
+                        s.device != 0,
+                        s.is_listening(),
+                        affinity(peer, local, s.rank),
+                    );
+                    Some((rank, handle))
+                })
+                .max_by_key(|(rank, _)| *rank);
+            if let Some((rank, handle)) = best {
+                if !rank.2 {
+                    return None;
+                }
+                owner = Some(handle);
+            }
+        }
+        if let Some(handle) = owner {
+            sockets
+                .get_mut::<tcp::Socket>(handle)
+                .input(&mut self.cx, local, peer, seg, p.payload);
+            return None;
+        }
+        let reply = seg.reset()?;
+        let envelope = IpHeader::new(h.destination, h.source, ip::TCP);
+        let n = envelope.size();
+        let mut bytes = vec![0; n + 20];
+        envelope.emit(&mut bytes, 20).ok()?;
+        reply.emit(h.destination, h.source, &mut bytes[n..]).ok()?;
+        self.cx.counters.out_segs += 1;
+        self.cx.counters.out_rsts += 1;
+        Some((bytes, PacketMeta::default()))
+    }
+}

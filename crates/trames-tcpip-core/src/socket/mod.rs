@@ -1,9 +1,11 @@
 //! Endpoints own their queues. Addresses and protocol state stay independent
 //! of any platform descriptor or scheduler.
+use alloc::boxed::Box;
 use core::fmt::Debug;
 use core::net::{IpAddr, SocketAddr};
 pub mod icmp;
 pub mod raw;
+pub mod tcp;
 pub mod udp;
 
 pub trait ReceiveFilter: Debug + Send + Sync {
@@ -68,9 +70,10 @@ pub(crate) fn affinity(source: SocketAddr, target: SocketAddr, salt: u64) -> u64
 
 #[derive(Debug)]
 pub enum Socket {
-    Udp(udp::Socket),
-    Raw(raw::Socket),
-    Icmp(icmp::Socket),
+    Udp(Box<udp::Socket>),
+    Tcp(Box<tcp::Socket>),
+    Raw(Box<raw::Socket>),
+    Icmp(Box<icmp::Socket>),
 }
 pub trait TypedSocket: Sized {
     fn get(s: &Socket) -> Option<&Self>;
@@ -80,7 +83,7 @@ macro_rules! variant {
     ($name:ident,$module:ident) => {
         impl From<$module::Socket> for Socket {
             fn from(socket: $module::Socket) -> Self {
-                Self::$name(socket)
+                Self::$name(Box::new(socket))
             }
         }
         impl TypedSocket for $module::Socket {
@@ -104,3 +107,4 @@ macro_rules! variant {
 variant!(Udp, udp);
 variant!(Icmp, icmp);
 variant!(Raw, raw);
+variant!(Tcp, tcp);

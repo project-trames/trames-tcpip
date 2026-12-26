@@ -6,7 +6,6 @@ use crate::{
     time::Instant,
 };
 use alloc::{
-    boxed::Box,
     collections::{BTreeMap, BTreeSet},
     vec::Vec,
 };
@@ -20,17 +19,20 @@ pub(super) enum Key {
     Datagram(u16),
     Raw(bool, u8),
     Echo(u16),
+    Listener(u16),
+    Stream(core::net::SocketAddr, core::net::SocketAddr),
 }
 
 #[derive(Debug)]
 struct Entry {
     socket: Socket,
     key: Option<Key>,
+    listener: Option<Key>,
     work: Option<(Instant, u64)>,
     touched: bool,
 }
 #[derive(Debug, Default)]
-pub struct SocketStorage(Option<Box<Entry>>);
+pub struct SocketStorage(Option<Entry>);
 impl SocketStorage {
     pub const EMPTY: Self = Self(None);
 }
@@ -89,6 +91,7 @@ impl<'a> SocketSet<'a> {
         for (i, slot) in set.slots.iter_mut().enumerate() {
             if let Some(e) = &mut slot.0 {
                 e.key = None;
+                e.listener = None;
                 e.work = None;
                 e.touched = true;
                 set.touched.push(SocketHandle(i));
@@ -108,12 +111,13 @@ impl<'a> SocketSet<'a> {
             items.len() - 1
         });
         let h = SocketHandle(i);
-        self.slots[i].0 = Some(Box::new(Entry {
+        self.slots[i].0 = Some(Entry {
             socket: socket.into(),
             key: None,
+            listener: None,
             work: None,
             touched: true,
-        }));
+        });
         self.touched.push(h);
         h
     }
@@ -131,6 +135,9 @@ impl<'a> SocketSet<'a> {
             self.queue.remove(&(at, order, h));
         }
         if let Some(key) = entry.key {
+            self.unlink(key, h);
+        }
+        if let Some(key) = entry.listener {
             self.unlink(key, h);
         }
         self.free.insert(h.0);
@@ -184,7 +191,21 @@ impl<'a> SocketSet<'a> {
                 continue;
             }
             e.touched = false;
-            let (key, at) = match &e.socket {
+            let mut listener = None;
+            let (key, at) = match &mut e.socket {
+                Socket::Tcp(s) => {
+                    if s.is_listening() || s.queued {
+                        listener = Some(Key::Listener(s.listen_endpoint().port));
+                    }
+                    let key = if s.is_active() {
+                        s.local_endpoint()
+                            .zip(s.remote_endpoint())
+                            .map(|(a, b)| Key::Stream(a, b))
+                    } else {
+                        None
+                    };
+                    (key, s.deadline(now))
+                }
                 Socket::Udp(s) => (
                     Some(s.endpoint().port)
                         .filter(|p| *p != 0)
@@ -206,6 +227,15 @@ impl<'a> SocketSet<'a> {
                     self.order = self.order.wrapping_add(1);
                     e.work = Some((at, self.order));
                     self.queue.insert((at, self.order, h));
+                }
+            }
+            let old_listener = core::mem::replace(&mut e.listener, listener);
+            if old_listener != listener {
+                if let Some(k) = old_listener {
+                    self.unlink(k, h);
+                }
+                if let Some(k) = listener {
+                    self.index.entry(k).or_default().insert(h);
                 }
             }
             if old != key {
