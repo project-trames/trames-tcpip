@@ -73,13 +73,16 @@ allows unprivileged user namespaces.
 ```sh
 cargo build --locked --release --example ip_echo
 unshare -Urn python3 -I tests/linux-interop.py target/release/examples/ip_echo
-unshare -Urn python3 -I tests/linux-interop.py target/release/examples/ip_echo --loss
+unshare -Urn python3 -I tests/linux-interop.py target/release/examples/ip_echo --loss --concurrent
 ```
 
 Linux and the library each initiate TCP connections. The fixture checks
 half-closes, data integrity, UDP fragmentation, port errors and recovery
-after two consecutive lost segments per IP family. The adapter is a test
-fixture. TUN provisioning and a general-purpose proxy remain application work.
+after two consecutive lost segments per IP family. With `--concurrent`, eight
+waves of 24 simultaneous TCP clients reuse the same 32-slot table. Each
+connection checks a distinct payload and waits for EOF. The adapter is a
+test fixture. TUN provisioning and a general-purpose proxy remain application
+work.
 
 ## Scope
 

@@ -15,6 +15,7 @@ import select
 import socket
 import struct
 import subprocess
+import threading
 import time
 
 PAIRS = [(socket.AF_INET, "192.0.2.1", "192.0.2.2"),
@@ -38,9 +39,10 @@ def setup(tun):
         os.setuid(int(os.environ["SUDO_UID"]))
 
 
-def stream(s, size):
+def stream(s, size, offset=0):
     s.settimeout(8)
-    payload = bytes(i % 251 for i in range(size))
+    pattern = bytes((i + offset) % 251 for i in range(251))
+    payload = (pattern * (size // 251 + 1))[:size]
     s.sendall(payload)
     s.shutdown(socket.SHUT_WR)
     response = bytearray()
@@ -50,7 +52,29 @@ def stream(s, size):
         raise AssertionError((size, len(response)))
 
 
-def exercise(servers):
+def concurrent_streams():
+    # Each wave must fit in the example's 32 slots. Across waves it must
+    # release completed sockets while retaining both UDP associations.
+    width = 24
+
+    def exchange(index, ready):
+        family, _, peer = PAIRS[index % len(PAIRS)]
+        with socket.socket(family, socket.SOCK_STREAM) as conn:
+            conn.settimeout(8)
+            conn.connect((peer, 4200))
+            ready.wait()
+            stream(conn, 131072 + index, index)
+
+    with concurrent.futures.ThreadPoolExecutor(width) as pool:
+        for wave in range(8):
+            ready = threading.Barrier(width, timeout=8)
+            futures = [pool.submit(exchange, wave * width + i, ready) for i in range(width)]
+            for future in futures:
+                future.result()
+    print(f"8 waves of {width} concurrent IPv4/IPv6 TCP streams passed", flush=True)
+
+
+def exercise(servers, run_concurrent):
     for family, _, peer in PAIRS:
         server = servers[family]
         conn, address = server.accept()
@@ -83,6 +107,8 @@ def exercise(servers):
             except ConnectionRefusedError:
                 pass
         print(f"{peer} active and passive TCP, half-close, reset, UDP, ICMP passed", flush=True)
+    if run_concurrent:
+        concurrent_streams()
 
 
 def main():
@@ -90,6 +116,8 @@ def main():
     parser.add_argument("example")
     parser.add_argument("--loss", action="store_true",
                         help="discard two adjacent TCP payloads per family")
+    parser.add_argument("--concurrent", action="store_true",
+                        help="reuse a bounded socket table across 192 dual-stack TCP streams")
     args = parser.parse_args()
     with contextlib.ExitStack() as resources:
         tun = resources.enter_context(open("/dev/net/tun", "r+b", buffering=0))
@@ -110,7 +138,7 @@ def main():
             child.close()
             try:
                 with concurrent.futures.ThreadPoolExecutor(1) as workers:
-                    run = workers.submit(exercise, servers)
+                    run = workers.submit(exercise, servers, args.concurrent)
                     end = time.monotonic() + 40
                     queue = deque()
                     parent.setblocking(False)
