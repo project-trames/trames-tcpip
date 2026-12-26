@@ -82,6 +82,31 @@ impl Socket {
         self.tx.rto = None;
         self.tx.stall = None;
     }
+    /// A delayed SYN from the previous connection must not consume a
+    /// listener. Compare sequence numbers and negotiated timestamps modulo
+    /// 2^32, and give the new sender a sequence beyond our previous FIN.
+    pub(crate) fn reopen_sequence(&self, syn: Tcp<'_>) -> Option<u32> {
+        if self.state != State::TimeWait {
+            return None;
+        }
+        let mut fresh = after(syn.seq, self.rx.ack());
+        if self.timestamp_enabled()
+            && let (Some(last), Some((ts, _))) = (self.ts_peer, syn.options.timestamp)
+        {
+            if after(last, ts) {
+                return None;
+            }
+            fresh |= after(ts, last);
+        }
+        fresh.then(|| self.tx.next().wrapping_add(65537))
+    }
+    pub(crate) fn retire_time_wait(&mut self, cx: &mut Context) {
+        debug_assert_eq!(self.state, State::TimeWait);
+        self.state = State::Closed;
+        self.immediate = false;
+        self.close_at = None;
+        self.notify(cx);
+    }
     fn acknowledge(&mut self, cx: &mut Context, t: Tcp<'_>) {
         let n = t.ack.wrapping_sub(self.tx.una) as usize;
         if n > self.tx.flight + usize::from(self.tx.fin) {
@@ -357,5 +382,37 @@ impl Socket {
         } else {
             self.ack_due = self.ack_delay.map(|delay| cx.now + delay);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn time_wait_reopen_compares_wrapped_sequences_and_timestamps() {
+        let mut old = Socket::new(1024, 1024);
+        old.rx.start(u32::MAX - 3);
+        old.tx.una = u32::MAX - 7;
+        let mut syn = Tcp {
+            seq: 3,
+            flags: SYN,
+            ..Default::default()
+        };
+        assert_eq!(old.reopen_sequence(syn), None);
+        old.time_wait(Instant::ZERO);
+        let next = old.tx.next().wrapping_add(65537);
+        assert_eq!(old.reopen_sequence(syn), Some(next));
+        old.ts_generator = Some(|| 10);
+        old.ts_peer = Some(u32::MAX - 1);
+        // A newer sequence with an older negotiated timestamp is stale.
+        syn.options.timestamp = Some((u32::MAX - 2, 0));
+        assert_eq!(old.reopen_sequence(syn), None);
+        syn.options.timestamp = Some((u32::MAX - 1, 0));
+        assert_eq!(old.reopen_sequence(syn), Some(next));
+        syn.seq = old.rx.ack();
+        assert_eq!(old.reopen_sequence(syn), None);
+        syn.options.timestamp = Some((1, 0));
+        assert_eq!(old.reopen_sequence(syn), Some(next));
     }
 }

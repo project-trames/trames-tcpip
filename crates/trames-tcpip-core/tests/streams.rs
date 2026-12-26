@@ -456,3 +456,131 @@ fn an_idle_interface_arms_the_active_timeout_when_it_sends_the_syn() {
     assert!(b.socket().accept_ready());
     assert_eq!(a.deadline(now + 3), None);
 }
+
+#[test]
+fn new_syn_can_reopen_time_wait_only_after_a_listener_admits_it() {
+    for v6 in [false, true] {
+        let (mut original, _) = pair(v6, 8192);
+        original.poll(0);
+        let stale = original.link.tx.pop_front().unwrap();
+        let (mut a, mut b) = connected(v6, 8192);
+        let remote = b.socket().local_endpoint().unwrap();
+        let local = a.socket().local_endpoint().unwrap();
+
+        b.socket().close();
+        b.send(&mut a, 10);
+        let old_fin = segment(&a.link.rx[0]).seq;
+        a.send(&mut b, 11);
+        b.poll(12);
+        a.socket().close();
+        a.send(&mut b, 13);
+        b.send(&mut a, 14);
+        a.poll(15);
+        assert_eq!(a.socket().state(), State::Closed);
+        assert_eq!(b.socket().state(), State::TimeWait);
+
+        let mut client = Socket::new(8192, 8192);
+        client.connect(a.iface.context(), remote, local).unwrap();
+        a.h = a.set.add(client);
+        a.send(&mut b, 16);
+        let fresh = b.link.rx[0].clone();
+        b.poll(17);
+        // No listener yet, so the old tuple must keep its timer.
+        assert_eq!(b.socket().state(), State::TimeWait);
+        assert_eq!(b.deadline(17), Some(60014));
+        b.link.tx.clear();
+
+        let mut listener = Socket::new(8192, 8192);
+        listener.listen_queued(remote, 1).unwrap();
+        let slot = b.set.add(listener);
+        b.link.rx.push_back(stale);
+        b.poll(18);
+        assert_eq!(b.socket().state(), State::TimeWait);
+        assert_eq!(b.set.get::<Socket>(slot).state(), State::Listen);
+
+        #[derive(Debug)]
+        struct Reject;
+        impl trames_tcpip_core::socket::ReceiveFilter for Reject {
+            fn keep(&self, _: &[u8]) -> usize {
+                0
+            }
+        }
+        b.set
+            .get_mut::<Socket>(slot)
+            .set_receive_filter(Some(std::sync::Arc::new(Reject)));
+        b.link.rx.push_back(fresh.clone());
+        b.poll(19);
+        assert_eq!(b.socket().state(), State::TimeWait);
+        assert_eq!(b.deadline(19), Some(60014));
+        assert_eq!(b.set.get::<Socket>(slot).state(), State::Listen);
+        b.set.get_mut::<Socket>(slot).set_receive_filter(None);
+        b.link.rx.push_back(fresh);
+        b.send(&mut a, 19);
+        assert_eq!(b.socket().state(), State::Closed);
+        assert_eq!(b.set.get::<Socket>(slot).state(), State::SynReceived);
+        let reply = segment(&a.link.rx[0]);
+        assert_eq!(reply.flags, SYN | ACK);
+        assert!((reply.seq.wrapping_sub(old_fin) as i32) > 0);
+        a.send(&mut b, 20);
+        b.poll(21);
+        assert_eq!(a.socket().state(), State::Established);
+        assert!(b.set.get::<Socket>(slot).accept_ready());
+        assert_eq!(b.deadline(21), None);
+    }
+}
+
+#[test]
+fn forwarder_may_defer_and_then_admit_a_reopened_tuple() {
+    use trames_tcpip_core::iface::{Decision, Flow, Forwarder};
+    #[derive(Default)]
+    struct Admission {
+        ready: bool,
+        opened: Option<SocketHandle>,
+    }
+    impl Forwarder for Admission {
+        fn tcp(&mut self, _: Flow, _: Tcp<'_>) -> Decision<Socket> {
+            if self.ready {
+                Decision::accept(Socket::new(8192, 8192))
+            } else {
+                Decision::Drop
+            }
+        }
+        fn opened(&mut self, _: Flow, _: u8, h: SocketHandle) {
+            assert!(self.opened.replace(h).is_none());
+        }
+    }
+    let (mut a, mut b) = connected(true, 8192);
+    let local = a.socket().local_endpoint().unwrap();
+    let peer = b.socket().local_endpoint().unwrap();
+    b.socket().close();
+    b.send(&mut a, 10);
+    a.send(&mut b, 11);
+    b.poll(12);
+    a.socket().close();
+    a.send(&mut b, 13);
+    b.send(&mut a, 14);
+    a.poll(15);
+    let mut app = Admission::default();
+    let mut fresh = Socket::new(8192, 8192);
+    fresh.connect(a.iface.context(), peer, local).unwrap();
+    a.h = a.set.add(fresh);
+    a.send(&mut b, 16);
+    let syn = b.link.rx[0].clone();
+    b.iface
+        .poll_with_forwarder(Instant::from_millis(17), &mut b.link, &mut b.set, &mut app);
+    assert!(app.opened.is_none());
+    assert!(b.link.tx.is_empty());
+    assert_eq!(b.socket().state(), State::TimeWait);
+    app.ready = true;
+    b.link.rx.push_back(syn);
+    b.iface
+        .poll_with_forwarder(Instant::from_millis(18), &mut b.link, &mut b.set, &mut app);
+    assert_eq!(b.socket().state(), State::Closed);
+    let h = app.opened.unwrap();
+    assert_ne!(b.h, h);
+    b.send(&mut a, 19);
+    a.send(&mut b, 20);
+    b.poll(21);
+    assert_eq!(b.set.get::<Socket>(h).state(), State::Established);
+    assert_eq!(a.socket().state(), State::Established);
+}

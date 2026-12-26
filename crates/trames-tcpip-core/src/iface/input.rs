@@ -285,6 +285,17 @@ impl Interface {
         self.cx.counters.in_segs += 1;
         let mut owner = sockets.stream(local, peer, meta.ingress_index);
         let opening = seg.dst_port != 0 && seg.has(SYN) && !seg.has(ACK | RST);
+        // Keep the old timer and tuple until the new SYN has passed
+        // listener selection, backlog, admission and the receive filter.
+        let mut reopening = None;
+        if opening
+            && !seg.has(transport::FIN)
+            && let Some(old) = owner
+            && let Some(sequence) = sockets.get::<tcp::Socket>(old).reopen_sequence(seg)
+        {
+            reopening = Some((old, sequence));
+            owner = None;
+        }
         if owner.is_none() && opening {
             // Include occupied backlog slots in ranking so a saturated
             // device-specific listener never leaks SYNs to a wildcard bind.
@@ -312,9 +323,16 @@ impl Interface {
             }
         }
         if let Some(handle) = owner {
-            sockets
-                .get_mut::<tcp::Socket>(handle)
-                .input(&mut self.cx, local, peer, seg, p.payload);
+            let socket = sockets.get_mut::<tcp::Socket>(handle);
+            socket.input(&mut self.cx, local, peer, seg, p.payload);
+            if let Some((old, sequence)) = reopening
+                && socket.state() == tcp::State::SynReceived
+            {
+                socket.inherit_time_wait_sequence(sequence);
+                sockets
+                    .get_mut::<tcp::Socket>(old)
+                    .retire_time_wait(&mut self.cx);
+            }
             return None;
         }
         if let Some(handler) = forwarder
@@ -339,6 +357,12 @@ impl Interface {
                     if socket.state() != tcp::State::SynReceived {
                         return None;
                     }
+                    if let Some((old, sequence)) = reopening {
+                        socket.inherit_time_wait_sequence(sequence);
+                        sockets
+                            .get_mut::<tcp::Socket>(old)
+                            .retire_time_wait(&mut self.cx);
+                    }
                     socket.detach_listener();
                     let handle = sockets.add(Socket::Tcp(socket));
                     sockets
@@ -348,6 +372,9 @@ impl Interface {
                     return None;
                 }
             }
+        }
+        if reopening.is_some() && forwarder.is_none() {
+            return None;
         }
         let reply = seg.reset()?;
         let envelope = IpHeader::new(h.destination, h.source, ip::TCP);
