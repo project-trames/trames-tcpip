@@ -59,6 +59,7 @@ pub struct Socket {
     hops: u8,
     order: u64,
     specific: bool,
+    allow_oversized_receive: bool,
     device: u32,
     group: Option<u64>,
     pub(crate) reader: Option<u64>,
@@ -75,6 +76,7 @@ impl Socket {
             hops: 64,
             order: 0,
             specific: true,
+            allow_oversized_receive: false,
             device: 0,
             group: None,
             reader: None,
@@ -142,6 +144,12 @@ impl Socket {
     }
     pub fn payload_send_capacity(&self) -> usize {
         self.tx.payload_capacity()
+    }
+    /// Allow one complete UDP datagram to exceed the byte budget of an
+    /// empty, nonzero receive queue. The full length stays charged until
+    /// dequeue. The default enforces the strict byte limit.
+    pub fn set_allow_oversized_receive(&mut self, allow: bool) {
+        self.allow_oversized_receive = allow;
     }
     pub fn resize_receive_buffer(&mut self, records: usize, bytes: usize) {
         self.rx.resize(records, bytes);
@@ -235,7 +243,7 @@ impl Socket {
             }
             count = count.min(keep.saturating_sub(8));
         }
-        self.rx.push(
+        self.rx.push_datagram(
             UdpMetadata {
                 endpoint: src,
                 local_address: Some(dst.ip()),
@@ -244,6 +252,7 @@ impl Socket {
                 meta,
             },
             &data[..count],
+            self.allow_oversized_receive,
         )?;
         Ok(true)
     }

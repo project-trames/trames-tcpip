@@ -33,9 +33,12 @@ host sockets and starts no threads.
 TCP handles active and passive opens, half-close, resets, timeouts, receive
 reordering, window scaling, timestamps, SACK, retransmission and Reno or CUBIC
 congestion control. Receive credit already granted survives buffer shrink.
-Datagrams have independent byte and record budgets. The IP layer fragments
-transmissions and bounds retained reassembly data. A software router can opt
-into `Device::fragments_at_egress` to apply its actual link MTU after routing.
+Datagrams have independent byte and record budgets. Linux socket adapters
+can opt into `set_allow_oversized_receive(true)` to admit one complete UDP
+datagram to an otherwise empty queue. Its full size counts against the budget.
+The IP layer fragments transmissions and bounds retained reassembly data.
+A software router can opt into `Device::fragments_at_egress` to apply its
+actual link MTU after routing.
 
 ## Flow admission and TUN
 

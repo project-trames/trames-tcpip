@@ -166,6 +166,44 @@ impl ReceiveFilter for First {
     }
 }
 #[test]
+fn oversized_receive_is_opt_in_and_keeps_the_queue_charged() {
+    use trames_tcpip_core::wire::transport::Udp;
+    for (src, dst) in pairs() {
+        let mut rx = udp(dst);
+        rx.resize_receive_buffer(3, 16);
+        let deliver = |s: &mut udp::Socket, n| {
+            let mut wire = vec![0; 8 + n];
+            Udp {
+                src_port: src.port(),
+                dst_port: dst.port(),
+                payload: &vec![27; n],
+            }
+            .emit(src.ip(), dst.ip(), &mut wire)
+            .unwrap();
+            s.deliver(src, dst, PacketMeta::default(), &wire, 5)
+        };
+        assert!(deliver(&mut rx, 17).is_err());
+        rx.set_allow_oversized_receive(true);
+        assert!(deliver(&mut rx, 17).unwrap());
+        assert_eq!(rx.recv_queue(), 17);
+        assert_eq!(rx.payload_recv_capacity(), 16);
+        assert!(deliver(&mut rx, 1).is_err());
+        assert!(deliver(&mut rx, 0).is_err());
+        assert_eq!(rx.recv().unwrap().0, vec![27; 17]);
+        // A queued empty datagram occupies a record even at zero byte use.
+        assert!(deliver(&mut rx, 0).unwrap());
+        assert!(deliver(&mut rx, 17).is_err());
+        assert!(rx.recv().unwrap().0.is_empty());
+        assert!(deliver(&mut rx, 60_000).unwrap());
+        assert_eq!(rx.recv().unwrap().0.len(), 60_000);
+        rx.resize_receive_buffer(0, 16);
+        assert!(deliver(&mut rx, 17).is_err());
+        rx.resize_receive_buffer(1, 0);
+        assert!(deliver(&mut rx, 17).is_err());
+    }
+}
+
+#[test]
 fn peer_selection_filter_and_live_shrink() {
     let (a, b) = pairs()[0];
     let b = SocketAddr::new(a.ip(), b.port());

@@ -51,7 +51,17 @@ impl<M> PacketQueue<M> {
         Ok(&mut self.items.back_mut().unwrap().1)
     }
     pub fn push(&mut self, meta: M, bytes: &[u8]) -> Result<()> {
-        if !self.admits(bytes.len()) {
+        self.push_datagram(meta, bytes, false)
+    }
+    pub(crate) fn push_datagram(
+        &mut self,
+        meta: M,
+        bytes: &[u8],
+        allow_oversized: bool,
+    ) -> Result<()> {
+        if !(self.admits(bytes.len())
+            || allow_oversized && self.items.is_empty() && self.records > 0 && self.limit > 0)
+        {
             return Err(Error::Exhausted);
         }
         self.items.push_back((meta, bytes.to_vec()));
