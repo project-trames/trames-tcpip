@@ -67,7 +67,7 @@ two opt-in paths for a link owner that controls both endpoints.
 Both paths keep the negotiated MSS, congestion and receive windows, normal
 control packets and retransmission logic. Only new data can be coalesced, to
 at most 64 logical segments and 65,535 IP bytes. Never infer eligibility from
-length alone. See the [stream tests](crates/trames-tcpip-core/tests/streams.rs)
+length alone. See the [stream tests](https://github.com/project-trames/trames-tcpip/blob/main/crates/trames-tcpip-core/tests/streams.rs)
 for handoff, backpressure, checksums and IPv4/IPv6 examples.
 
 ## Flow admission and TUN
@@ -83,7 +83,7 @@ Use `set_any_ip(true)` only when the caller owns nonlocal destination policy.
 Keep callbacks nonblocking and enforce application limits on pending flows.
 A borrowed storage slice bounds the number of endpoints. The caller owns
 routing, host socket policy, descriptor lifetimes and scheduling. The
-[echo fixture](crates/trames-tcpip-core/examples/ip_echo.rs) demonstrates
+[echo fixture](https://github.com/project-trames/trames-tcpip/blob/main/crates/trames-tcpip-core/examples/ip_echo.rs) demonstrates
 the interface with a bounded table and a Unix datagram link.
 
 ## Validation
@@ -120,3 +120,8 @@ after the base IPv6 header. The release is early and has no claim of full
 Linux or gVisor protocol parity.
 
 Dual licensed under Apache-2.0 or MIT.
+
+## Releases
+
+See the [release guide](https://github.com/project-trames/trames-tcpip/blob/main/RELEASING.md)
+for package verification, initial publication and trusted publishing.
