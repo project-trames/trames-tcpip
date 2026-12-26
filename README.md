@@ -132,20 +132,20 @@ Because `trames-tcpip` opens no host sockets and starts no threads, end-to-end t
 
 ### Bulk TCP Throughput (64 KiB writes, median received MB/s)
 
-| Path | Streams | `smoltcp` | `trames-tcpip` *(standard)* | `trames-tcpip` *(current)* | Notes |
+| Path | Streams | `smoltcp` | `trames-tcpip` | Change | Notes |
 | :--- | ---: | ---: | ---: | ---: | :--- |
-| Internal Ethernet | 1 | 448.94 | 621.65 | **4,931.37** | `VirtualTcp` per-connection lock (~39.5 Gbit/s) |
-| Internal Ethernet | 4 | 436.54 | 591.11 | **15,581.63** | 3.16× scaling (surpasses host BSD 4-stream ~13.6 GB/s) |
-| Internal Ethernet | 8 | 416.45 | 581.93 | **22,242.36** | 4.51× scaling (~178 Gbit/s) |
-| Unix link | 1 | 525.81 | 590.98 | **1,245.11** | Standard frame-by-frame wire path (~10.0 Gbit/s) |
-| Unix link | 4 | 582.25 | 626.36 | **1,232.18** | *Flat multi-flow scaling on shared wire/fabric lock* |
-| Cross-process | 1 | 744.37 | 909.34 | **1,375.36** | Two independent fabrics over Unix stream (~11.0 Gbit/s) |
-| Cross-process | 4 | 768.32 | 923.90 | **1,223.08** | *Flat multi-flow scaling on shared wire/fabric lock* |
-| Gateway NAT *(8-round)* | 256 | 61.38 | **293.64** | — | **+378.4%** under 256 concurrent flows (indexed tuples) |
+| Internal Ethernet | 1 | 448.94 | **4,931.37** | **11.0×** | `VirtualTcp` per-connection lock (~39.5 Gbit/s) |
+| Internal Ethernet | 4 | 436.54 | **15,581.63** | **35.7×** | 3.16× vs 1-stream; surpasses host BSD 4-stream (~13.6 GB/s) |
+| Internal Ethernet | 8 | 416.45 | **22,242.36** | **53.4×** | 4.51× vs 1-stream (~178 Gbit/s) |
+| Unix link | 1 | 525.81 | **1,245.11** | **+136.8%** | Standard frame-by-frame wire path (~10.0 Gbit/s) |
+| Unix link | 4 | 582.25 | **1,232.18** | **+111.6%** | *Flat multi-flow scaling on shared wire/fabric lock* |
+| Cross-process | 1 | 744.37 | **1,375.36** | **+84.8%** | Two independent fabrics over Unix stream (~11.0 Gbit/s) |
+| Cross-process | 4 | 768.32 | **1,223.08** | **+59.2%** | *Flat multi-flow scaling on shared wire/fabric lock* |
+| Gateway NAT *(8-round)* | 256 | 61.38 | **293.64** | **+378.4%** | Indexed active-tuple lookup under 256 concurrent flows |
 
 ### UDP Throughput & 64 B Round-Trip Latency (median)
 
-| Workload | `smoltcp` | `trames-tcpip` *(current)* | Delivery / Notes |
+| Workload | `smoltcp` | `trames-tcpip` | Delivery / Notes |
 | :--- | ---: | ---: | :--- |
 | Internal Ethernet · UDP 64 B × 1 | 19.58 MB/s | **36.74 MB/s** | Delivery `75.1% → 100.0%`; 4 allocs / 376 B per datagram |
 | Unix link · UDP 64 B × 1 | 16.43 MB/s | **30.29 MB/s** | 100.0% delivery |

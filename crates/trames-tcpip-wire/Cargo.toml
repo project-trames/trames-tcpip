@@ -6,6 +6,6 @@ version.workspace = true
 license.workspace = true
 repository.workspace = true
 description = "Borrowed packet views, emitters and checksums for Ethernet, IP and transport protocols"
-readme = "../../README.md"
+readme = "README.md"
 keywords = ["ethernet", "ipv4", "ipv6", "tcp", "no-std"]
 categories = ["network-programming", "no-std"]

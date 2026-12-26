@@ -6,7 +6,7 @@ version.workspace = true
 license.workspace = true
 repository.workspace = true
 description = "Caller-driven TCP, UDP, ICMP and raw IP sockets for no_std networking"
-readme = "../../README.md"
+readme = "README.md"
 keywords = ["tcp", "udp", "ip", "tun", "no-std"]
 categories = ["network-programming", "no-std"]
 
