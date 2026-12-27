@@ -38,6 +38,13 @@ jobs:
           cargo test --workspace --locked --all-features
           cargo check --locked -p trames-tcpip-core --all-targets --features ethernet
           cargo check --locked -p trames-tcpip-core --all-targets --features async
+      - name: Exercise recovery, sequence wrap and competing paced flows
+        env:
+          TRAMES_TCP_SWEEP: "16384"
+        run: |
+          cargo test --release --locked --test streams extended_recovery_sweep -- --ignored
+          cargo test --release --locked --test streams sequence_space_wrap_and_orderly_teardown -- --ignored
+          cargo test --release --locked --test streams competing_congestion_controllers -- --ignored --nocapture
       - name: Check minimum supported Rust
         run: |
           rustup toolchain install 1.88.0 --profile minimal --no-self-update

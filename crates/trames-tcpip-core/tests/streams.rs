@@ -933,5 +933,7 @@ fn bbr_paces_after_a_live_switch_and_honors_the_rate_cap() {
     }
 }
 
+#[path = "streams/bottleneck.rs"]
+mod bottleneck;
 #[path = "streams/endurance.rs"]
 mod endurance;

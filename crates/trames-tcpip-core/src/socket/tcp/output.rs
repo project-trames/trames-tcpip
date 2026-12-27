@@ -350,12 +350,17 @@ impl Socket {
                 self.search.retransmit(seq, count, now);
                 self.tx.scoreboard.retransmit(seq, count, now);
                 self.path.cancel_sample();
-                if start + count == self.tx.flight && self.tx.fin {
-                    flags |= FIN;
+                if start + count == self.tx.flight {
+                    if self.tx.fin {
+                        flags |= FIN;
+                    }
+                    if count != 0 && self.tx.pending() == 0 {
+                        flags |= PSH;
+                    }
                 }
                 if tail {
                     self.tx.tail.sent(self.tx.next(), true);
-                } else if self.tx.prr.is_some() {
+                } else if self.tx.prr.is_some() || self.tx.resegment {
                     self.queue_repair();
                 }
                 self.tx.rto = Some(now + self.path.rto());
