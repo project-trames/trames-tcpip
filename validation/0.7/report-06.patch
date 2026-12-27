@@ -1,0 +1,29 @@
+--- a/crates/trames-tcpip-core/tests/streams/impairment.rs
++++ b/crates/trames-tcpip-core/tests/streams/impairment.rs
+@@ -52 +52 @@
+-fn trial(seed: u64, size: usize) {
++fn trial(seed: u64, size: usize) -> (u64, u64) {
+@@ -129,0 +130,3 @@
++    let retransmissions = a.iface.transport_counters().retrans_segs
++        + b.iface.transport_counters().retrans_segs;
++    (now - 10, retransmissions)
+@@ -154,0 +158 @@
++    let mut results = [(Vec::new(), 0u64), (Vec::new(), 0u64)];
+@@ -156 +160,16 @@
+-        trial(seed, 128 * 1024 + 17);
++        let (elapsed, retransmitted) = trial(seed, 128 * 1024 + 17);
++        let (times, total) = &mut results[usize::from(seed & 2 != 0)];
++        times.push(elapsed);
++        *total += retransmitted;
++    }
++    for (sack, (mut times, total)) in results.into_iter().enumerate() {
++        if times.is_empty() {
++            continue;
++        }
++        times.sort_unstable();
++        let n = times.len();
++        let percentile = |p: usize| times[(n * p).div_ceil(100) - 1];
++        println!(
++            "sack={sack} cases={n} ms_to_idle p50={} p95={} p99={} max={} retrans={total}",
++            percentile(50), percentile(95), percentile(99), percentile(100)
++        );

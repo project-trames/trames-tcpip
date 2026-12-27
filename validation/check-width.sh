@@ -16,11 +16,11 @@ measure() {
   local name=$1
   shift
   cargo test --release --locked --all-features --test streams "$@" \
-    competing_congestion_controllers -- --ignored --nocapture --test-threads=1 \
+    bottleneck:: -- --ignored --nocapture --test-threads=1 --skip high_bdp \
     | tee "$results/$name.log"
   # libtest can prefix the first line with the test name.
   grep -Eo '[0-9]+Mbps .* drops=[0-9]+,[0-9]+' "$results/$name.log" > "$results/$name"
-  test "$(wc -l < "$results/$name")" -eq 12
+  test "$(wc -l < "$results/$name")" -eq 28
 }
 
 measure native
