@@ -1,6 +1,7 @@
 //! Stream reassembly. Wire sequence numbers wrap; queue positions are u64
 //! byte offsets relative to the peer's first data byte. Out-of-order storage
 //! is proportional to received data, independent of the size of the gap.
+use crate::time::Instant;
 use crate::wire::transport::{FIN, Tcp, URG};
 use alloc::{
     collections::{BTreeMap, VecDeque},
@@ -32,6 +33,8 @@ pub(super) struct Receive {
     capacity: usize,
     budget: usize,
     clamp: usize,
+    autotune: Option<usize>,
+    read_sample: Option<(Instant, u64)>,
     /// Remaining credit in the most recently advertised window.
     pub credit: usize,
     zero_advertised: bool,
@@ -76,9 +79,37 @@ impl Receive {
     pub fn set_limit(&mut self, n: usize) {
         self.clamp = n;
     }
+    pub fn autotune(&mut self, maximum: Option<usize>) {
+        self.autotune = maximum.filter(|&n| n > self.budget);
+        self.read_sample = None;
+    }
+    pub fn limit(&self) -> usize {
+        self.budget
+    }
+    pub fn tune(&mut self, now: Instant, srtt: u64) {
+        let Some(limit) = self.autotune else {
+            return;
+        };
+        let (at, head) = *self.read_sample.get_or_insert((now, self.head));
+        let rtt = srtt.max(1);
+        let elapsed = (now - at).as_millis();
+        if elapsed < u128::from(rtt) {
+            return;
+        }
+        self.read_sample = Some((now, self.head));
+        // Size for two RTTs of actual application drain. Slow readers
+        // cannot grow their window merely by accumulating a receive queue.
+        let drained = u128::from(self.head - head);
+        let target = (drained * 2 * u128::from(rtt) / elapsed).min(limit as u128) as usize;
+        self.budget = self.budget.max(target);
+        self.capacity = self.capacity.max(self.budget);
+        if self.budget == limit {
+            self.autotune = None;
+        }
+    }
     pub fn scale(&self) -> u8 {
         let mut scale = 0;
-        while scale < 14 && (self.budget >> scale) > 65535 {
+        while scale < 14 && (self.autotune.unwrap_or(self.budget) >> scale) > 65535 {
             scale += 1;
         }
         scale
