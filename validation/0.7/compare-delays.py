@@ -22,12 +22,12 @@ def schedule():
                     yield index, policy, mbps, rtt, faults
 
 
-def compare(binaries, out):
+def compare(binaries, out, labels=("06", "07")):
     for binary in binaries:
         if not binary.is_file() or not os.access(binary, os.X_OK):
             raise ValueError(f"expected executable {binary}")
     out.mkdir(parents=True, exist_ok=False)
-    paths = [out / f"delay{tag}.jsonl" for tag in ("06", "07")]
+    paths = [out / f"delay{tag}.jsonl" for tag in labels]
     with paths[0].open("x") as old, paths[1].open("x") as new:
         for index, policy, mbps, rtt, faults in schedule():
             print(paths[index].name, policy, mbps, rtt, faults, file=sys.stderr, flush=True)
@@ -51,5 +51,8 @@ if __name__ == "__main__":
     parser.add_argument("old", type=Path)
     parser.add_argument("new", type=Path)
     parser.add_argument("output", type=Path, help="new directory for both JSONL files")
+    parser.add_argument("--labels", nargs=2, default=("06", "07"), metavar=("OLD", "NEW"))
     args = parser.parse_args()
-    compare([args.old, args.new], args.output)
+    if len(set(args.labels)) != 2 or not all(tag.isdecimal() for tag in args.labels):
+        parser.error("use distinct numeric version labels")
+    compare([args.old, args.new], args.output, args.labels)

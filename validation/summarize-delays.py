@@ -14,9 +14,9 @@ def profiles():
                 yield rate, rtt, faults
 
 
-def check(row):
+def check(row, expected_size=3 * 1024 * 1024 + 17):
     size = row["bytes_per_family"]
-    if size != 3 * 1024 * 1024 + 17 or row["policy"] not in ("cubic", "bbr"):
+    if size != expected_size or row["policy"] not in ("cubic", "bbr"):
         raise ValueError("unexpected transfer size or policy")
     for source, destination in (("rust", "to-linux"), ("linux", "to-rust")):
         link = row[source]
