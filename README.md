@@ -41,6 +41,13 @@
 
 ---
 
+## Path changes and connection lifetime
+
+- TCP uses ICMPv4 Fragmentation Needed and ICMPv6 Packet Too Big quotes for the outstanding sequence space. A smaller valid MTU triggers immediate resegmentation without a congestion penalty. The flow rechecks the link limit after ten minutes, on use. A matching error can fail a pending open. Established sockets retain transient errors until the next advancing ACK or timeout.
+- UDP keeps the most recent destination MTU per socket. Use `send_slice_at` for a synchronous size check before enqueuing a DF datagram. On devices that own egress fragmentation the embedding router applies the MTU. Error observers receive the ICMP type, code, parameter and available quoted bytes.
+- `tcp::KeepAlive` configures idle time, probe interval and count separately. User timeouts bound blocked writes, and override the keepalive count at retry time. The default established data retry horizon is 924.6 seconds, checked on retransmission. A responding zero-window peer can stay blocked indefinitely without a user timeout. Idle sockets with no keepalive still require no timer.
+- Negotiated TCP timestamps provide PAWS and delayed ACK timestamp selection. IPv6 source fragmentation and reassembly support Hop-by-Hop, Destination Options and Routing headers with no segments left. Unknown mandatory options, active source routes and jumbograms are outside the supported set.
+
 ## Architecture
 
 `trames-tcpip` cleanly separates borrowed wire parsing from the caller-driven IP/transport engine, keeping routing, Ethernet switching, firewall policy, and host I/O in the embedding runtime:
@@ -64,7 +71,7 @@ Add `trames-tcpip-core` (which re-exports `trames_tcpip_wire` as `trames_tcpip_c
 
 ```toml
 [dependencies]
-trames-tcpip-core = "0.1"
+trames-tcpip-core = "0.2"
 ```
 
 ### Driving an Interface
@@ -196,7 +203,7 @@ Because `trames-tcpip` is allocator-agnostic (`alloc`), embedding runtimes choos
 - **Single-fabric multi-flow scaling without `VirtualTcp`**: On standard frame-by-frame links (Unix stream, cross-process wire, or links with active BPF/`AF_PACKET` observers), one `Interface` transaction serializes protocol processing, so 4-stream TCP remains flat (`1,245 → 1,232 MB/s` on Unix link; `1,375 → 1,223 MB/s` cross-process).
 - **Inbound Host → Guest multi-stream saturation**: While Guest → Host scales cleanly to 4 streams (`7.93 Gbit/s` HVF / `4.63 Gbit/s` WHPX), Host → Guest peaks at 1 stream (`6.34` / `2.11 Gbit/s`) and does not scale across 4 concurrent streams yet.
 - **Raw wire bulk vs. host kernel loopback**: On standard 1500 B MTU wire paths, software framing and checksums remain below native kernel loopback (~7.6 GB/s single-stream TCP and ~6.1 GB/s 60 KB UDP on the same M6), even though `VirtualTcp` multi-stream TCP exceeds host BSD loopback.
-- **Early-stage protocol boundaries**: Congestion control currently supports Reno and CUBIC (no BBR or pacing yet). Standalone IPv6 reassembly requires the fragment header immediately after the base IPv6 header. Long-haul public-Internet middlebox exposure and hardware NIC offloads are not yet validated.
+- **Early-stage protocol boundaries**: Congestion control currently supports Reno and CUBIC (no BBR or pacing yet). Long-haul public-Internet middlebox exposure and hardware NIC offloads are not yet validated.
 
 ---
 
@@ -216,7 +223,7 @@ The Linux interop suite requires Python 3.9+, `iproute2`, `/dev/net/tun`, and un
 ```sh
 cargo build --locked --release --example ip_echo
 unshare -Urn python3 -I tests/linux-interop.py target/release/examples/ip_echo
-unshare -Urn python3 -I tests/linux-interop.py target/release/examples/ip_echo --loss --concurrent
+unshare -Urn python3 -I tests/linux-interop.py target/release/examples/ip_echo --loss --concurrent --pmtu
 ```
 
 Linux and `trames-tcpip` each initiate IPv4 and IPv6 TCP connections, verifying half-closes, byte-exact payloads (65,539 B and 524,313 B), UDP fragmentation (up to 60,000 B), closed-port RST/ICMP errors, recovery after two consecutive lost segments per IP family, and 8 waves of 24 simultaneous connections (192 total) reusing a fixed 32-slot table.
@@ -237,7 +244,7 @@ See [RELEASING.md](RELEASING.md) for package verification, first-time manual `ca
 
 ## Status
 
-`trames-tcpip` is currently **`0.1.1` (early release)**. Its first production consumer is Trames Runtime, where Ethernet switching, neighbor discovery (ARP/NDP), routing, firewall/NAT policy, and the Linux socket ABI live in the embedding layer. The crate makes no claim of full Linux or gVisor protocol parity.
+`trames-tcpip` is currently at workspace version **`0.2.0`**. Its first production consumer is Trames Runtime, where Ethernet switching, neighbor discovery (ARP/NDP), routing, firewall/NAT policy, and the Linux socket ABI live in the embedding layer. The crate makes no claim of full Linux or gVisor protocol parity.
 
 ---
 
