@@ -24,6 +24,7 @@ jobs:
           rustup default stable
           rustup component add clippy rustfmt
           rustup target add aarch64-unknown-none-softfloat x86_64-unknown-none wasm32-wasip1
+          rustup target add thumbv6m-none-eabi thumbv7em-none-eabihf
       - name: Format check
         run: cargo fmt --all -- --check
       - name: Release metadata check
@@ -56,3 +57,5 @@ jobs:
           cargo check --workspace --locked --lib --target x86_64-unknown-none
           cargo check --workspace --locked --lib --all-features --target aarch64-unknown-none-softfloat
           cargo check --workspace --locked --lib --all-features --target x86_64-unknown-none
+          cargo check --workspace --locked --lib --all-features --target thumbv6m-none-eabi
+          cargo check --workspace --locked --lib --all-features --target thumbv7em-none-eabihf
