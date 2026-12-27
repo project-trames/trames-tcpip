@@ -47,6 +47,21 @@ Enable the `ethernet` feature on `trames-tcpip-core` to put a single-host [`ethe
 
 The port handles [ARP](https://www.rfc-editor.org/rfc/rfc826) and [IPv6 Neighbor Discovery](https://www.rfc-editor.org/rfc/rfc4861), IP multicast mapping, per-family default gateways, pending packets and unicast reachability probes. Unresolved destinations share a bounded pending budget and never hold up a resolved destination. Inspect `stats()` for eviction and expiry drops. Addresses age lazily without an idle wakeup. VLAN policy, FCS, routing between interfaces and switching stay with the caller. The default feature set keeps the IP-only endpoint.
 
+### Automatic address configuration
+
+Enable `autoconf` (includes `ethernet`) to wrap a port in `ethernet::autoconf::Client`. Supply a new random seed for each acquisition. IPv6 needs a caller-provided, nonzero 64-bit interface identifier. The client applies its configuration to one interface, preserves initial static addresses, and reports DNS servers to the caller. It never edits the host network. Call `advance` before processing frames and again after input. Combine its `poll_at` with the interface deadline. Use `restart` after a link change.
+
+- [DHCPv4](https://www.rfc-editor.org/rfc/rfc2131) selects an offer, requests the address, checks for [ARP conflicts](https://www.rfc-editor.org/rfc/rfc5227) and announces it before use. It handles renewal, rebinding, expiry and negative replies. Initial leases need a subnet mask, lease time and server identifier. Option overload, persistent lease storage and server operation are outside the client.
+- The [IPv6 client](https://www.rfc-editor.org/rfc/rfc4862) checks link-local and autonomous addresses for duplicates, solicits routers and tracks /64 addresses, on-link prefixes, default routers and [recursive DNS servers](https://www.rfc-editor.org/rfc/rfc8106) independently. Preferred addresses take priority over deprecated ones for new flows. It uses one interface identifier per link. It does not implement DHCPv6, temporary address rotation, router preference extensions or full RFC 6724 selection.
+
+For real interoperability, install iproute2 and dnsmasq in a disposable Linux environment. Build `cargo build --locked --release --features autoconf --example ip_echo`. Run the following from the workspace root. The fixture uses an isolated network namespace and stops its temporary DHCP/RA server when done.
+
+```sh
+sudo unshare -n sh tests/linux-autoconf.sh target/release/examples/ip_echo --loss --offload --concurrent --pmtu --ecn
+```
+
+The Rust peer starts with no addresses. The test checks the acquired IPv4 and IPv6 addresses, gateways, DNS and on-wire DHCP, RA, ARP and NDP replies before completing active and passive streams. Use `--tap` with `tests/linux-interop.py` and the `ethernet` feature to test static Ethernet with no DHCP server.
+
 ## Batch I/O and flow ownership
 
 Use [`device::Batch`](crates/trames-tcpip-core/src/device/batch.rs) to hand a bounded prefix of an input queue to the interface. A successful poll puts output in the transmit ring. Submit its two slices in order, then call `complete(n)` only for the prefix the backend accepted. Keep the queue across short writes. Use `transmit_batch` for an ownership transfer to another device.

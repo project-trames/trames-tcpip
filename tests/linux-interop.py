@@ -22,12 +22,15 @@ PAIRS = [(socket.AF_INET, "192.0.2.1", "192.0.2.2"),
          (socket.AF_INET6, "2001:db8:1::1", "2001:db8:1::2")]
 
 
-def setup(tun, tap):
+def setup(tun, tap, autoconf):
     if os.stat("/proc/self/ns/net").st_ino == os.stat("/proc/1/ns/net").st_ino:
         raise RuntimeError("run in a disposable network namespace")
     # TUNSETIFF, (IFF_TAP or IFF_TUN) | IFF_NO_PI. The final close removes the device.
     fcntl.ioctl(tun, 0x400454ca, struct.pack("16sH22x", b"echo0", 0x1002 if tap else 0x1001))
-    for cmd in ["link set lo up", "link set echo0 mtu 1500 up",
+    # Give the router a usable link-local address before its global prefix.
+    # Early RAs sent from a global source must be rejected by the host.
+    router = ["link set dev echo0 addrgenmode none", "-6 addr add fe80::1/64 dev echo0 nodad"] if autoconf else []
+    for cmd in ["link set lo up", *router, "link set echo0 mtu 1500 up",
                 "addr add 192.0.2.1/24 dev echo0",
                 "-6 addr add 2001:db8:1::1/64 dev echo0 nodad"]:
         subprocess.run(["ip", *cmd.split()], check=True)
@@ -167,6 +170,8 @@ def mark_congestion(p):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("example")
+    parser.add_argument("--autoconf", action="store_true",
+                        help="use DHCPv4 and SLAAC from the companion isolated Linux DHCP fixture")
     parser.add_argument("--tap", action="store_true",
                         help="use a real Ethernet TAP and require Linux ARP and NDP resolution")
     parser.add_argument("--offload", action="store_true",
@@ -183,16 +188,18 @@ def main():
     size.add_argument("--pmtu", action="store_true",
                         help="constrain each active TCP open to 1280 bytes after the handshake")
     args = parser.parse_args()
+    if args.autoconf and not args.tap:
+        parser.error("--autoconf requires --tap")
     with contextlib.ExitStack() as resources:
         tun = resources.enter_context(open("/dev/net/tun", "r+b", buffering=0))
-        setup(tun, args.tap)
+        setup(tun, args.tap, args.autoconf)
         parent, child = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM)
         resources.enter_context(parent)
         resources.enter_context(child)
         servers = {}
         for family, local, _ in PAIRS:
             server = resources.enter_context(socket.socket(family, socket.SOCK_STREAM))
-            server.settimeout(8)
+            server.settimeout(25 if args.autoconf else 8)
             server.bind((local, 4100))
             server.listen(1)
             servers[family] = server
@@ -203,6 +210,9 @@ def main():
         marked, echoed, reduced = set(), set(), set()
         args_env = os.environ.copy()
         args_env.pop("TRAMES_TAP", None)
+        args_env.pop("TRAMES_AUTOCONF", None)
+        if args.autoconf:
+            args_env["TRAMES_AUTOCONF"] = "1"
         resolution = set()
         if args.tap:
             args_env["TRAMES_TAP"] = "1"
@@ -284,6 +294,11 @@ def main():
                                         resolution.add("ARP")
                                     continue
                                 incoming = incoming[14:]
+                                if args.autoconf:
+                                    if incoming[0] >> 4 == 6 and incoming[6] == 58 and incoming[40] == 134:
+                                        resolution.add("RA")
+                                    if incoming[0] >> 4 == 4 and incoming[9] == 17 and incoming[20:24] == struct.pack("!HH", 67, 68):
+                                        resolution.add("DHCP")
                                 if incoming[0] >> 4 == 6 and incoming[6] == 58 and incoming[40] == 136:
                                     resolution.add("NDP")
                             if args.ecn:
@@ -310,7 +325,8 @@ def main():
                     if resized != {4, 6}:
                         raise AssertionError((reports, resized))
                     print(f"PMTU 1500 -> 1280 recovered in both families, discarded {reports}")
-                if args.tap and resolution != {"ARP", "NDP"}:
+                expected = {"ARP", "NDP", "RA", "DHCP"} if args.autoconf else {"ARP", "NDP"}
+                if args.tap and resolution != expected:
                     raise AssertionError(("missing Linux replies", resolution))
                 kind = "TAP with ARP and NDP" if args.tap else "TUN"
                 print(f"{kind} interop complete, dropped {dropped} TCP segments")

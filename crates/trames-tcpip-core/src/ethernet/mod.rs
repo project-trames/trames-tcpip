@@ -6,6 +6,8 @@
 //! Combine [`Port::poll_at`] with the interface's next deadline. A full
 //! driver ring needs writable readiness. Ingest control frames even if IP
 //! output is blocked so that address resolution can make progress.
+#[cfg(feature = "autoconf")]
+pub mod autoconf;
 mod cache;
 mod control;
 use crate::{
@@ -207,6 +209,14 @@ impl Port {
     /// Driver supplies an Ethernet II frame without FCS. A filtered frame
     /// returns Ok(false). Errors never consume ingress record credit.
     pub fn ingest(&mut self, frame: &[u8], meta: PacketMeta) -> Result<bool> {
+        self.ingest_with(frame, meta, |_, _| Ok(false))
+    }
+    fn ingest_with(
+        &mut self,
+        frame: &[u8],
+        meta: PacketMeta,
+        mut control: impl FnMut(Ethernet<'_>, Option<IpPacket<'_>>) -> Result<bool>,
+    ) -> Result<bool> {
         let f = Ethernet::parse(frame)?;
         if !f.tags.is_empty()
             || !unicast(f.source)
@@ -219,6 +229,12 @@ impl Port {
             return Err(Error::Unsupported);
         }
         if f.ether_type == ARP {
+            if f.destination != self.mac && f.destination != BROADCAST {
+                return Ok(false);
+            }
+            if control(f, None)? {
+                return Ok(true);
+            }
             return self.arp_input(f);
         }
         if !matches!(f.ether_type, V4 | V6) {
@@ -239,6 +255,9 @@ impl Port {
             }
         } else if f.destination != self.mac && !(f.destination == BROADCAST && dst.is_ipv4()) {
             return Ok(false);
+        }
+        if control(f, Some(ip))? {
+            return Ok(true);
         }
         if ip.header.protocol == ICMPV6
             && dst.is_ipv6()

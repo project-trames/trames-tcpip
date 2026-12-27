@@ -10,7 +10,7 @@
 
 `trames-tcpip-wire` enforces `#![no_std]` + `alloc` and `#![forbid(unsafe_code)]`, has zero external dependencies, and separates structural packet parsing from caller-selected checksum policy.
 
-The `link` module includes Ethernet/IPv4 ARP. Use `ndp::Neighbor` for IPv6 neighbor solicitations and advertisements, and `ndp::RouterAdvertisement` for router and prefix options. These views check the ICMPv6 checksum, hop limit and option boundaries and reject fragmentation.
+The `link` module includes Ethernet/IPv4 ARP. The `dhcpv4` module parses the primary options field and emits bounded client requests. Use `ndp::Neighbor` for IPv6 neighbor solicitations and advertisements, and `ndp::RouterAdvertisement` for router and prefix options. These views check the ICMPv6 checksum, hop limit and option boundaries and reject fragmentation.
 
 ## Highlights
 

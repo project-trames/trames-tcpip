@@ -1,5 +1,5 @@
 use super::*;
-const ALL_NODES: Ipv6Addr = Ipv6Addr::new(0xff02, 0, 0, 0, 0, 0, 0, 1);
+pub(super) const ALL_NODES: Ipv6Addr = Ipv6Addr::new(0xff02, 0, 0, 0, 0, 0, 0, 1);
 use ndp::{Flags, Neighbor, solicited_node};
 impl Port {
     pub(super) fn solicit(&mut self, ip: IpAddr, mac: Option<Mac>) -> bool {

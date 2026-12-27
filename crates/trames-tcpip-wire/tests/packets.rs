@@ -286,3 +286,34 @@ fn neighbor_discovery_requires_local_scope_and_no_fragment_header() {
     h.emit(&mut p, n + 8).unwrap();
     assert!(Neighbor::parse(&IpPacket::parse(&p).unwrap()).is_err());
 }
+
+#[test]
+fn dhcpv4_round_trip_and_truncated_or_ambiguous_options() {
+    use trames_tcpip_wire::dhcpv4::{Message, REQUEST, Request};
+    let r = Request {
+        kind: REQUEST,
+        xid: 17,
+        seconds: 7,
+        mac: [2, 0, 0, 0, 0, 2],
+        client: "0.0.0.0".parse().unwrap(),
+        requested: Some("192.0.2.2".parse().unwrap()),
+        server: Some("192.0.2.1".parse().unwrap()),
+    };
+    let mut bytes = [0; Request::LEN];
+    assert_eq!(r.emit(&mut bytes), Ok(300));
+    let p = Message::parse(&bytes).unwrap();
+    assert_eq!(
+        (p.kind, p.xid, p.seconds, p.mac),
+        (REQUEST, r.xid, 7, r.mac)
+    );
+    assert_eq!(p.number(54), Some(r.server.unwrap().to_bits()));
+    assert_eq!(p.number(50), Some(r.requested.unwrap().to_bits()));
+    let end = bytes.iter().rposition(|b| *b == 255).unwrap();
+    for n in 0..=end {
+        assert!(Message::parse(&bytes[..n]).is_err());
+    }
+    bytes[end..end + 4].copy_from_slice(&[53, 1, REQUEST, 255]);
+    assert!(Message::parse(&bytes).is_err());
+    bytes[end..end + 4].copy_from_slice(&[6, 1, 1, 255]);
+    assert!(Message::parse(&bytes).is_err());
+}

@@ -21,6 +21,10 @@ pub(super) struct Entry {
     queue: VecDeque<Vec<u8>>,
 }
 impl Entry {
+    #[cfg(feature = "autoconf")]
+    pub(super) fn queued(&self) -> usize {
+        self.queue.len()
+    }
     fn state(&self, now: Instant) -> NeighborState {
         if self.mac.is_none() {
             Incomplete
