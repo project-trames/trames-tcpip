@@ -1,5 +1,5 @@
 //! Echo fixture for tests/linux-interop.py. The parent forwards complete
-//! TUN packets on an inherited Unix datagram socket and controls packet loss.
+//! TUN packets or TAP frames on an inherited Unix datagram socket and controls packet loss.
 #[cfg(not(unix))]
 fn main() {}
 
@@ -22,15 +22,25 @@ fn main() {
     struct Link {
         pipe: UnixDatagram,
         pending: Option<Vec<u8>>,
+        #[cfg(feature = "ethernet")]
+        port: Option<trames_tcpip_core::ethernet::Port>,
     }
     impl Device for Link {
         fn mtu(&self) -> usize {
             1500
         }
         fn receive(&mut self) -> Option<(Vec<u8>, PacketMeta)> {
+            #[cfg(feature = "ethernet")]
+            if let Some(port) = &mut self.port {
+                return port.receive();
+            }
             Some((self.pending.take()?, PacketMeta::default()))
         }
-        fn transmit(&mut self, p: Vec<u8>, _: PacketMeta) -> Result<(), Vec<u8>> {
+        fn transmit(&mut self, p: Vec<u8>, _meta: PacketMeta) -> Result<(), Vec<u8>> {
+            #[cfg(feature = "ethernet")]
+            if let Some(port) = &mut self.port {
+                return port.transmit(p, _meta);
+            }
             // The parent continuously drains the link throughout the test.
             assert_eq!(self.pipe.send(&p).unwrap(), p.len());
             Ok(())
@@ -69,6 +79,8 @@ fn main() {
     let mut link = Link {
         pipe: UnixDatagram::from(io::stdin().as_fd().try_clone_to_owned().unwrap()),
         pending: None,
+        #[cfg(feature = "ethernet")]
+        port: None,
     };
     let mut iface = Interface::new(
         Config {
@@ -91,10 +103,28 @@ fn main() {
         active.connect(iface.context(), dest, (addr, 4000)).unwrap();
         sockets.add(active);
     }
+    #[cfg(feature = "ethernet")]
+    if std::env::var_os("TRAMES_TAP").is_some() {
+        use trames_tcpip_core::ethernet::{Config as LinkConfig, Port};
+        let mut port = Port::new([2, 0, 0, 0, 0, 2], 1500, 256).unwrap();
+        let config = LinkConfig {
+            addresses: iface.ip_addrs().to_vec(),
+            ..LinkConfig::default()
+        };
+        port.configure(&mut iface, config).unwrap();
+        link.port = Some(port);
+    }
     let mut scratch = vec![0; 65536];
     let start = Clock::now();
     let clock = || Instant::from_millis(start.elapsed().as_millis() as u64);
     loop {
+        #[cfg(feature = "ethernet")]
+        if let Some(port) = &mut link.port {
+            port.advance(clock());
+            if let Some(frame) = link.pending.take() {
+                port.ingest(&frame, PacketMeta::default()).unwrap();
+            }
+        }
         iface.poll_with_forwarder(clock(), &mut link, &mut sockets, &mut Echo);
         iface.drain_tcp_ready().for_each(drop);
         let mut closed = Vec::new();
@@ -131,11 +161,23 @@ fn main() {
         }
         let now = clock();
         let wait = iface.poll_at(now, &mut sockets).map(|t| t - now);
+        #[cfg(feature = "ethernet")]
+        let wait = if let Some(port) = &mut link.port {
+            while let Some(frame) = port.front() {
+                assert_eq!(link.pipe.send(frame).unwrap(), frame.len());
+                port.complete();
+            }
+            wait.into_iter()
+                .chain(port.poll_at().map(|t| t - now))
+                .min()
+        } else {
+            wait
+        };
         if wait == Some(Duration::ZERO) {
             continue;
         }
         link.pipe.set_read_timeout(wait).unwrap();
-        let mut p = vec![0; 1500];
+        let mut p = vec![0; 1514];
         match link.pipe.recv(&mut p) {
             Ok(0) => return,
             Ok(n) => {

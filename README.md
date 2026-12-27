@@ -41,6 +41,12 @@
 
 ---
 
+## Optional Ethernet endpoint
+
+Enable the `ethernet` feature on `trames-tcpip-core` to put a single-host [`ethernet::Port`](crates/trames-tcpip-core/src/ethernet/mod.rs) below an IP interface. Configure the port and interface together, then use `Port::advance`, `ingest`, `Interface::poll` and `Port::front` / `complete`. A short or failed driver write keeps the frame at the front. Honor both deadlines and keep passing in control frames on backpressure. See the [TAP example](crates/trames-tcpip-core/examples/ip_echo.rs).
+
+The port handles [ARP](https://www.rfc-editor.org/rfc/rfc826) and [IPv6 Neighbor Discovery](https://www.rfc-editor.org/rfc/rfc4861), IP multicast mapping, per-family default gateways, pending packets and unicast reachability probes. Unresolved destinations share a bounded pending budget and never hold up a resolved destination. Inspect `stats()` for eviction and expiry drops. Addresses age lazily without an idle wakeup. VLAN policy, FCS, routing between interfaces and switching stay with the caller. The default feature set keeps the IP-only endpoint.
+
 ## Batch I/O and flow ownership
 
 Use [`device::Batch`](crates/trames-tcpip-core/src/device/batch.rs) to hand a bounded prefix of an input queue to the interface. A successful poll puts output in the transmit ring. Submit its two slices in order, then call `complete(n)` only for the prefix the backend accepted. Keep the queue across short writes. Use `transmit_batch` for an ownership transfer to another device.

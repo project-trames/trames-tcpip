@@ -18,6 +18,10 @@
 - **Opt-In Private TCP Offloads**: Control-plane owners managing both endpoints can enable [`iface::VirtualTcp`](https://docs.rs/trames-tcpip-core/latest/trames_tcpip_core/iface/index.html) (per-connection typed transfer without wire serialization) or [`Device::tcp_gso_max_size`](https://docs.rs/trames-tcpip-core/latest/trames_tcpip_core/device/trait.Device.html) (bounded 64 KiB GSO batches with `device::segment_tcp` fallback for wire/BPF observers), preserving MSS, congestion/receive windows, and timers.
 - **Generational Handles**: `SocketSet` operates over caller-bounded storage slices; reused slots bump their generation so stale events are discarded safely.
 
+## Optional Ethernet
+
+With `features = ["ethernet"]`, use `ethernet::Port` as a device for Ethernet II frames. It owns ARP, IPv6 neighbor discovery, default next hops, retry deadlines and bounded queues. The caller owns driver I/O, VLAN selection and the clock. See the module docs for the event loop order.
+
 ## Batch I/O
 
 `device::Batch` takes and returns owned packet queues and supports partial writes. `Interface::coalesce` accepts TCP data and UDP datagrams with matching headers, valid checksums and a compatible destination socket. Set `udp::Socket::set_gro(true)` to receive UDP aggregates. Use `send_segmented_at` for outgoing datagrams and `device::segment_udp` on private links that need a wire representation. `tcp::Socket::send_with` fills a send queue directly.

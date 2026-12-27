@@ -21,6 +21,8 @@
 extern crate alloc;
 pub use trames_tcpip_wire as wire;
 pub mod device;
+#[cfg(feature = "ethernet")]
+pub mod ethernet;
 pub mod iface;
 pub mod socket;
 pub mod storage;

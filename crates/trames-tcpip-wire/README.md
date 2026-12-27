@@ -10,6 +10,8 @@
 
 `trames-tcpip-wire` enforces `#![no_std]` + `alloc` and `#![forbid(unsafe_code)]`, has zero external dependencies, and separates structural packet parsing from caller-selected checksum policy.
 
+The `link` module includes Ethernet/IPv4 ARP. Use `ndp::Neighbor` for IPv6 neighbor solicitations and advertisements, and `ndp::RouterAdvertisement` for router and prefix options. These views check the ICMPv6 checksum, hop limit and option boundaries and reject fragmentation.
+
 ## Highlights
 
 - **Zero-Dependency `#![no_std]` Safe Rust**: Compiles cleanly for freestanding targets (`aarch64-unknown-none-softfloat`, `x86_64-unknown-none`) with `#![forbid(unsafe_code)]`.
