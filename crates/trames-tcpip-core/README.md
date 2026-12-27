@@ -24,6 +24,10 @@ With `features = ["ethernet"]`, use `ethernet::Port` as a device for Ethernet II
 
 The `autoconf` feature includes Ethernet. Wrap the port in `ethernet::autoconf::Client` for DHCPv4, IPv6 router discovery, duplicate address detection, /64 SLAAC and DNS server lifetimes. Use `advance` to publish changes to the interface and `poll_at` to schedule the next turn. The embedding application supplies a seed and interface identifier. See the [Linux TAP example](https://github.com/project-trames/trames-tcpip/blob/main/crates/trames-tcpip-core/examples/ip_echo.rs).
 
+## Optional async support
+
+The `async` feature exposes `asynchronous::Driver` and `AsyncDevice` without adding an executor dependency. Each owner combines device readiness with protocol and application deadlines. Cancelling a pending operation removes the wait registration and preserves queued data. `SocketSet::try_get` and `try_get_mut` check both the socket generation and transport.
+
 ## Batch I/O
 
 `device::Batch` takes and returns owned packet queues and supports partial writes. `Interface::coalesce` accepts TCP data and UDP datagrams with matching headers, valid checksums and a compatible destination socket. Set `udp::Socket::set_gro(true)` to receive UDP aggregates. Use `send_segmented_at` for outgoing datagrams and `device::segment_udp` on private links that need a wire representation. `tcp::Socket::send_with` fills a send queue directly.

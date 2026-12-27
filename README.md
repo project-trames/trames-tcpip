@@ -6,7 +6,7 @@
 
 <p align="center">
   <code>#![no_std]</code> + <code>alloc</code> · <code>#![forbid(unsafe_code)]</code> · Zero external dependencies · Zero idle wakeups<br>
-  IPv4 &amp; IPv6 · TCP (SACK, RACK-TLP, PRR, ECN, Reno/CUBIC) · UDP · ICMP · Raw IP · Flow Admission · Opt-in Private TCP Offloads
+  IPv4 &amp; IPv6 · TCP (SACK, RACK-TLP, PRR, ECN, Reno/CUBIC, experimental BBR) · UDP · ICMP · Raw IP · Flow Admission · Opt-in Private TCP Offloads
 </p>
 
 <p align="center">
@@ -61,6 +61,12 @@ sudo unshare -n sh tests/linux-autoconf.sh target/release/examples/ip_echo --los
 ```
 
 The Rust peer starts with no addresses. The test checks the acquired IPv4 and IPv6 addresses, gateways, DNS and on-wire DHCP, RA, ARP and NDP replies before completing active and passive streams. Use `--tap` with `tests/linux-interop.py` and the `ethernet` feature to test static Ethernet with no DHCP server.
+
+## Async adapters
+
+The optional `async` feature provides [`asynchronous::Driver`](crates/trames-tcpip-core/src/asynchronous.rs). Implement `AsyncDevice` over a device with a monotonic clock, a replaceable readiness registration and cancellation. Register the waker and recheck the condition so that an event arriving during registration is observed. Merge link timers into the requested deadline. A retained transmission waits for writable readiness. No polling task is spawned.
+
+One owner drives all sockets. The driver supports opening, accepting, reading, writing and draining TCP, UDP send and receive, and multiplexed `until` operations. A write accepts a prefix into the socket queue. Keep driving until the data is acknowledged. A cancelled pending read leaves the data available and cancels the wait. For custom operations, defer consuming data until returning `Ready`. The [tests](crates/trames-tcpip-core/tests/async.rs) exercise cancellation, racing readiness, slot reuse, deadlines, backpressure and half-close.
 
 ## Batch I/O and flow ownership
 
@@ -248,7 +254,7 @@ Because `trames-tcpip` is allocator-agnostic (`alloc`), embedding runtimes choos
 - **Single-fabric multi-flow scaling without `VirtualTcp`**: On standard frame-by-frame links (Unix stream, cross-process wire, or links with active BPF/`AF_PACKET` observers), one `Interface` transaction serializes protocol processing, so 4-stream TCP remains flat (`1,245 → 1,232 MB/s` on Unix link; `1,375 → 1,223 MB/s` cross-process).
 - **Inbound Host → Guest multi-stream saturation**: While Guest → Host scales cleanly to 4 streams (`7.93 Gbit/s` HVF / `4.63 Gbit/s` WHPX), Host → Guest peaks at 1 stream (`6.34` / `2.11 Gbit/s`) and does not scale across 4 concurrent streams yet.
 - **Raw wire bulk vs. host kernel loopback**: On standard 1500 B MTU wire paths, software framing and checksums remain below native kernel loopback (~7.6 GB/s single-stream TCP and ~6.1 GB/s 60 KB UDP on the same M6), even though `VirtualTcp` multi-stream TCP exceeds host BSD loopback.
-- **Early-stage protocol boundaries**: Congestion control currently supports Reno and CUBIC (no BBR or pacing yet). Long-haul public-Internet middlebox exposure and hardware NIC offloads are not yet validated.
+- **Early-stage protocol boundaries**: BBRv1-style pacing has millisecond granularity. Mixed-flow fairness and sub-millisecond links need further measurement. Long-haul public-Internet middlebox exposure and hardware NIC offloads are not yet validated.
 
 ---
 
@@ -258,8 +264,9 @@ Run unit tests, integration suites, and strict Clippy locally:
 
 ```sh
 cargo test --locked --workspace
+cargo test --locked --workspace --all-features
 TRAMES_TCP_SWEEP=50000 cargo test --locked --release --test streams extended_recovery_sweep -- --ignored
-cargo clippy --locked --workspace --all-targets -- -D warnings
+cargo clippy --locked --workspace --all-features --all-targets -- -D warnings
 ```
 
 ### Linux Kernel TUN Interoperability
@@ -275,7 +282,9 @@ unshare -Urn python3 -I tests/linux-interop.py target/release/examples/ip_echo -
 
 Linux and `trames-tcpip` each initiate IPv4 and IPv6 TCP connections, verifying half-closes, byte-exact payloads (65,539 B and 524,313 B), UDP fragmentation (up to 60,000 B), closed-port RST/ICMP errors, recovery after two consecutive lost segments per IP family, and 8 waves of 24 simultaneous connections (192 total) reusing a fixed 32-slot table. The MTU fixtures cover both a 1280-byte limit with ICMP feedback and a silent 1320-byte limit. The ECN case requires a Linux peer that accepts ECN offers. It checks ECT, CE, ECE and CWR on the actual TUN packets.
 
-### External Conformance Summary (in Trames Runtime)
+### Earlier external conformance results in Trames Runtime
+
+These measurements predate the 0.5 workspace. They describe the integration at the time of the run.
 
 - **packetdrill**: 14/14 IPv4 & IPv6 cases passing across native Linux, Linux KVM, macOS Hosted, and macOS HVF Guest (plus 1 negative control failing as expected).
 - **gVisor ARM64 socket suite**: 3,562 / 3,652 passing (86 upstream skips; remaining 4 match native ARM64 Linux kernel behavior).

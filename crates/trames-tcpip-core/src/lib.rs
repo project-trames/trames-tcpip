@@ -20,6 +20,8 @@
 #![forbid(unsafe_code)]
 extern crate alloc;
 pub use trames_tcpip_wire as wire;
+#[cfg(feature = "async")]
+pub mod asynchronous;
 pub mod device;
 #[cfg(feature = "ethernet")]
 pub mod ethernet;

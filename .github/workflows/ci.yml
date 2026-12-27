@@ -29,10 +29,22 @@ jobs:
       - name: Release metadata check
         run: python3 .github/check-release.py
       - name: Clippy
-        run: cargo clippy --workspace --locked --all-targets -- -D warnings
-      - name: Test workspace
-        run: cargo test --workspace --locked
+        run: |
+          cargo clippy --workspace --locked --all-targets -- -D warnings
+          cargo clippy --workspace --locked --all-targets --all-features -- -D warnings
+      - name: Test default and optional paths
+        run: |
+          cargo test --workspace --locked
+          cargo test --workspace --locked --all-features
+          cargo check --locked -p trames-tcpip-core --all-targets --features ethernet
+          cargo check --locked -p trames-tcpip-core --all-targets --features async
+      - name: Check minimum supported Rust
+        run: |
+          rustup toolchain install 1.88.0 --profile minimal --no-self-update
+          cargo +1.88.0 check --workspace --locked --all-features --all-targets
       - name: Check freestanding no_std targets
         run: |
           cargo check --workspace --locked --lib --target aarch64-unknown-none-softfloat
           cargo check --workspace --locked --lib --target x86_64-unknown-none
+          cargo check --workspace --locked --lib --all-features --target aarch64-unknown-none-softfloat
+          cargo check --workspace --locked --lib --all-features --target x86_64-unknown-none
