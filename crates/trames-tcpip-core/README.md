@@ -40,7 +40,7 @@ The `async` feature exposes `asynchronous::Driver` and `AsyncDevice` without add
 
 `iface::QueueMap` assigns both directions and ICMP reports to the same owner. Independent owners can process their own socket sets concurrently. Use `iface::FragmentQueue` to reassemble fragmented IP traffic before transport dispatch.
 
-For one shared listener, use `iface::TcpQueue` after accepting a connection. Each queue owns the original sockets, protocol deadlines and packet rings for its assigned flows. Keep routing and port allocation on the parent. Poll on I/O and timer events, pass on readiness with the original handles, and drain output in order. Before control changes or closing, restore the queue to its original interface and table. The application supplies workers and packet steering.
+For one shared listener, use `iface::TcpQueue` after accepting a connection. Each queue owns the original sockets, protocol deadlines and packet rings for its assigned flows. Keep routing and port allocation on the parent. Poll on I/O and timer events, pass on readiness with the original handles, and drain output in order. Use `poll_with_credit` to bound output to available device slots while continuing to process input. Before control changes or closing, restore the queue to its original interface and table. The application supplies workers and packet steering.
 
 ## TCP options
 

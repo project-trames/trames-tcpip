@@ -297,7 +297,7 @@ impl Interface {
         device: &mut impl Device,
         sockets: &mut SocketSet<'_>,
     ) -> Progress {
-        self.exchange(now, device, sockets, None)
+        self.exchange(now, device, sockets, None, usize::MAX)
     }
     /// Offer unmatched TCP SYNs and UDP datagrams to caller-controlled
     /// admission. Nonlocal destinations still require explicit set_any_ip.
@@ -308,7 +308,7 @@ impl Interface {
         sockets: &mut SocketSet<'_>,
         forwarder: &mut dyn Forwarder,
     ) -> Progress {
-        self.exchange(now, device, sockets, Some(forwarder))
+        self.exchange(now, device, sockets, Some(forwarder), usize::MAX)
     }
     fn queue_output(
         &mut self,
@@ -343,6 +343,7 @@ impl Interface {
         device: &mut impl Device,
         sockets: &mut SocketSet<'_>,
         mut forwarder: Option<&mut dyn Forwarder>,
+        tx_credit: usize,
     ) -> Progress {
         self.cx.now = now;
         self.cx.udp_pressure = false;
@@ -374,7 +375,13 @@ impl Interface {
         // Alternate eligible egress with ingress. A perpetual receive
         // stream must not starve ACKs, retransmissions or another writer.
         for _ in 0..limit {
+            let writable = progress.transmitted < tx_credit;
             if let Some((bytes, meta)) = self.retry.take() {
+                if !writable {
+                    self.retry = Some((bytes, meta));
+                    progress.blocked = true;
+                    return progress;
+                }
                 match device.transmit(bytes, meta) {
                     Ok(()) => progress.transmitted += 1,
                     Err(p) => {
@@ -403,17 +410,19 @@ impl Interface {
                 continue;
             }
             let from_device = self.ingress.is_none();
-            let incoming = if self.prefer_output && sockets.deadline().is_some_and(|at| at <= now) {
-                None
-            } else if let Some((parts, meta)) = &mut self.ingress {
-                let next = parts.next().map(|packet| (packet, *meta));
-                if parts.len() == 0 {
-                    self.ingress = None;
-                }
-                next
-            } else {
-                device.receive()
-            };
+            let incoming =
+                if writable && self.prefer_output && sockets.deadline().is_some_and(|at| at <= now)
+                {
+                    None
+                } else if let Some((parts, meta)) = &mut self.ingress {
+                    let next = parts.next().map(|packet| (packet, *meta));
+                    if parts.len() == 0 {
+                        self.ingress = None;
+                    }
+                    next
+                } else {
+                    device.receive()
+                };
             self.prefer_output = incoming.is_some();
             let mut mtu = device.mtu();
             let output = if let Some((p, meta)) = incoming {
@@ -421,6 +430,11 @@ impl Interface {
                 let result = self.input(sockets, p, meta, &mut forwarder);
                 progress.udp_pressure = self.cx.udp_pressure;
                 result
+            } else if !writable {
+                // TCP queues can still consume ACKs and receive data while
+                // output is stopped. Never advance a blocked sender's state.
+                progress.blocked = sockets.deadline().is_some_and(|at| at <= now);
+                return progress;
             } else if let Some((_handle, s)) = sockets.pop_due(now) {
                 match s {
                     Socket::Tcp(s) => s.output(&mut self.cx, device),

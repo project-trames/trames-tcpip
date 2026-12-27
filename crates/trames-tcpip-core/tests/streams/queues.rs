@@ -87,6 +87,44 @@ fn queue_preserves_unacknowledged_bytes_deadline_readiness_and_counters() {
 }
 
 #[test]
+fn no_transmit_credit_keeps_both_receivers_live_and_pending_data_unsent() {
+    for v6 in [false, true] {
+        let (mut a, mut b) = connected(v6, 65536);
+        let now = Instant::from_millis(10);
+        let mut left = queue(&mut a, 32);
+        let mut right = queue(&mut b, 32);
+        let data = vec![7; left.socket(a.h).unwrap().send_mss() * 4];
+        let mut ab = VecDeque::new();
+        let mut ba = VecDeque::new();
+        for (q, h, tx) in [(&mut left, a.h, &mut ab), (&mut right, b.h, &mut ba)] {
+            q.socket(h).unwrap().send_slice(&data).unwrap();
+            assert!(q.poll_with_credit(now, 1).blocked);
+            assert_eq!(q.transmit_batch(tx), 1);
+        }
+        for (q, h, rx) in [(&mut left, a.h, &mut ba), (&mut right, b.h, &mut ab)] {
+            q.receive(now, rx.pop_front().unwrap()).unwrap();
+            let p = q.poll_with_credit(now, 0);
+            assert!(p.blocked);
+            assert_eq!(p.received, 1);
+            assert_eq!(p.transmitted, 0);
+            assert_eq!(q.transmit_batch(rx), 0);
+            assert_eq!(q.socket(h).unwrap().recv_queue(), data.len() / 4);
+            assert_eq!(q.poll_at(now), Some(now));
+            q.poll_with_credit(now, 2);
+            assert_eq!(q.transmit_batch(rx), 2);
+            assert_eq!(segment(&rx[0]).payload.len(), data.len() / 4);
+        }
+        assert!(left.restore(&mut a.iface, &mut a.set));
+        assert!(right.restore(&mut b.iface, &mut b.set));
+        for side in [&mut a, &mut b] {
+            assert_eq!(side.iface.transport_counters().orig_data_sent, 3);
+            side.poll(11);
+            assert_eq!(side.iface.transport_counters().orig_data_sent, 4);
+        }
+    }
+}
+
+#[test]
 fn queue_rejects_foreign_control_and_fragment_traffic_and_validates_input() {
     let (mut a, mut b) = connected(false, 65536);
     let now = Instant::from_millis(10);

@@ -77,6 +77,7 @@ pub struct TcpQueue {
     sockets: SocketSet<'static>,
     handles: BTreeMap<SocketHandle, SocketHandle>,
     link: Batch,
+    export_retry: bool,
 }
 
 impl TcpQueue {
@@ -102,6 +103,7 @@ impl TcpQueue {
             sockets: SocketSet::new(Vec::new()),
             handles: BTreeMap::new(),
             link: Batch::new(mtu, capacity),
+            export_retry: true,
         }
     }
 
@@ -174,9 +176,22 @@ impl TcpQueue {
     /// Run a bounded ordinary protocol turn. A blocked output remains in
     /// order after the transmit ring. Drain it before polling again.
     pub fn poll(&mut self, now: Instant) -> super::Progress {
+        self.poll_with_credit(now, usize::MAX)
+    }
+
+    /// Limit new output to the supplied number of packets. Drain previous
+    /// output before granting new credit. A queue with zero credit can still
+    /// consume ordinary ACKs and data without advancing unsent sequence space.
+    /// When blocked, resume on transmit capacity or new input. A due send in
+    /// [Self::poll_at] alone cannot make progress without credit.
+    pub fn poll_with_credit(&mut self, now: Instant, packets: usize) -> super::Progress {
         self.iface
             .coalesce(now, &mut self.sockets, &mut self.link.rx);
-        self.iface.poll(now, &mut self.link, &mut self.sockets)
+        let progress = self
+            .iface
+            .exchange(now, &mut self.link, &mut self.sockets, None, packets);
+        self.export_retry = progress.transmitted < packets;
+        progress
     }
 
     pub fn poll_at(&mut self, now: Instant) -> Option<Instant> {
@@ -187,11 +202,14 @@ impl TcpQueue {
     }
 
     /// Move all emitted packets, including the retained last transmit if
-    /// the batch limit or ring capacity stopped the turn. The caller owns
+    /// the batch limit or ring capacity stopped the turn and there is
+    /// remaining credit. The caller owns
     /// the ordered suffix across a partial device write.
     pub fn transmit_batch(&mut self, out: &mut VecDeque<Packet>) -> usize {
         let n = self.link.transmit_batch(out);
-        if let Some(packet) = self.iface.retry.take() {
+        if self.export_retry
+            && let Some(packet) = self.iface.retry.take()
+        {
             out.push_back(packet);
             n + 1
         } else {
