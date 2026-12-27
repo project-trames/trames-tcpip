@@ -23,7 +23,7 @@ jobs:
           rustup update stable --no-self-update
           rustup default stable
           rustup component add clippy rustfmt
-          rustup target add aarch64-unknown-none-softfloat x86_64-unknown-none
+          rustup target add aarch64-unknown-none-softfloat x86_64-unknown-none wasm32-wasip1
       - name: Format check
         run: cargo fmt --all -- --check
       - name: Release metadata check
@@ -38,13 +38,14 @@ jobs:
           cargo test --workspace --locked --all-features
           cargo check --locked -p trames-tcpip-core --all-targets --features ethernet
           cargo check --locked -p trames-tcpip-core --all-targets --features async
-      - name: Exercise recovery, sequence wrap and competing paced flows
+      - name: Exercise recovery and sequence wrap
         env:
           TRAMES_TCP_SWEEP: "16384"
         run: |
           cargo test --release --locked --test streams extended_recovery_sweep -- --ignored
           cargo test --release --locked --test streams sequence_space_wrap_and_orderly_teardown -- --ignored
-          cargo test --release --locked --test streams competing_congestion_controllers -- --ignored --nocapture
+      - name: Check 32-bit WASI and compare paced flows with native results
+        run: bash validation/check-width.sh
       - name: Check minimum supported Rust
         run: |
           rustup toolchain install 1.88.0 --profile minimal --no-self-update
