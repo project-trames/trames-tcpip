@@ -24,7 +24,7 @@ Add `trames-tcpip-wire` to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-trames-tcpip-wire = "0.4"
+trames-tcpip-wire = "0.5"
 ```
 
 Emit and parse an IPv4 UDP packet:

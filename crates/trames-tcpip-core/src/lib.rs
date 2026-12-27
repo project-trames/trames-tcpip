@@ -11,7 +11,7 @@
 //! - [`iface`]: Event-driven [`iface::Interface`], generational
 //!   [`iface::SocketSet`], [`iface::Forwarder`] flow admission, and opt-in
 //!   [`iface::VirtualTcp`] private links. [`iface::QueueMap`] steers flows.
-//! - [`socket`]: TCP (SACK, timestamps, window scaling, Reno/CUBIC, validated
+//! - [`socket`]: TCP (SACK, timestamps, window scaling, Reno/CUBIC, optional BBR, validated
 //!   `TIME_WAIT` reuse), UDP, ICMP, and raw IP sockets.
 //! - [`storage`]: Bounded byte/record queues and ring buffers.
 //! - [`time`]: Monotonic [`time::Instant`] and [`time::Duration`] types.

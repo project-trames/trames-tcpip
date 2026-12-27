@@ -38,6 +38,9 @@ fn main() {
     }
     fn tcp_socket() -> tcp::Socket {
         let mut s = tcp::Socket::new(256 * 1024, 256 * 1024);
+        if std::env::var_os("TRAMES_TCP_BBR").is_some() {
+            s.set_congestion_control(tcp::CongestionControl::Bbr);
+        }
         s.set_nagle_enabled(false);
         s.set_timestamps(true);
         s.set_ecn(tcp::EcnMode::Active);

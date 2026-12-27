@@ -56,6 +56,10 @@ The runnable [UDP queue example](crates/trames-tcpip-core/examples/udp_queues.rs
 
 The sender maintains a transmission history per outstanding byte range. Selective ACKs drive [RACK-TLP](https://www.rfc-editor.org/rfc/rfc8985) and duplicate reports adapt the reordering allowance. One tail probe can send fresh data within the advertised window or retransmit the last segment. The normal retransmission timeout remains armed. [PRR](https://www.rfc-editor.org/rfc/rfc9937) accounts for newly delivered bytes and charges repairs and new data to the same allowance. Reno and CUBIC use [HyStart++](https://www.rfc-editor.org/rfc/rfc9406) during initial slow start.
 
+Select `tcp::CongestionControl::Bbr` for an experimental [BBRv1-style controller](https://datatracker.ietf.org/doc/html/draft-cardwell-iccrg-bbr-congestion-control-00). It estimates [delivery rate](https://datatracker.ietf.org/doc/html/draft-cheng-iccrg-delivery-rate-estimation-02) from cumulative and selective ACKs. Only BBR sockets allocate sample history. `bbr_info()` returns the current phase, rate estimate, minimum RTT and round count. Pacing is always active in BBR and respects the application rate cap. CUBIC remains the default.
+
+The controller uses integer gains, ten delivery rounds for bandwidth and ten seconds for minimum RTT. Startup, Drain, ProbeBW and ProbeRTT run on data and acknowledgements. It shares the stack’s loss recovery, classic ECN and millisecond clock. This is an experimental implementation of the original model. BBRv3, equivalence to Linux, fairness on mixed bottlenecks and sub-millisecond pacing are outside its claims. To exercise it in the Linux TUN fixture, add `env TRAMES_TCP_BBR=1` after `unshare -n` before Python.
+
 - Call `set_ecn(EcnMode::Active)` before opening to offer classic ECN. `Passive` only accepts offers. The default is `Disabled`. The transport owns the two ECN bits of the IP traffic class.
 - `set_pacing(true)` enables window/RTT pacing. `set_max_pacing_rate(Some(bytes_per_second))` also works independently. Budget is quantized to packets and millisecond clock ticks, with fractional carry. ACKs and timeout recovery can run before the next ordinary data send.
 - `set_buffer_autotune(receive, Some(max_bytes))` permits demand-driven growth up to an explicit ceiling. Set it before the first SYN for receive window scaling. Application reads drive receive growth, while send growth depends on write pressure and the congestion window. An explicit resize or budget change disables tuning on that side.
@@ -91,7 +95,7 @@ Add `trames-tcpip-core` (which re-exports `trames_tcpip_wire` as `trames_tcpip_c
 
 ```toml
 [dependencies]
-trames-tcpip-core = "0.4"
+trames-tcpip-core = "0.5"
 ```
 
 ### Driving an Interface
@@ -266,7 +270,7 @@ See [RELEASING.md](RELEASING.md) for package verification, first-time manual `ca
 
 ## Status
 
-`trames-tcpip` is currently at workspace version **`0.4.0`**. Its first production consumer is Trames Runtime, where Ethernet switching, neighbor discovery (ARP/NDP), routing, firewall/NAT policy, and the Linux socket ABI live in the embedding layer. The crate makes no claim of full Linux or gVisor protocol parity.
+`trames-tcpip` is currently at workspace version **`0.5.0`**. Its first production consumer is Trames Runtime, where Ethernet switching, neighbor discovery (ARP/NDP), routing, firewall/NAT policy, and the Linux socket ABI live in the embedding layer. The crate makes no claim of full Linux or gVisor protocol parity.
 
 ---
 
