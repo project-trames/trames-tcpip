@@ -4,6 +4,8 @@ mod fragment;
 mod queues;
 pub use fragment::fragment_ip;
 pub use queues::{FragmentQueue, QueueMap};
+mod tcp_queue;
+pub use tcp_queue::TcpQueue;
 mod virtual_tcp;
 pub use forwarder::{Decision, Flow, Forwarder};
 pub use virtual_tcp::{VirtualTcp, VirtualTransfer};
@@ -94,7 +96,7 @@ pub struct Context {
     pub(crate) sack: bool,
     pub(crate) mtu: usize,
     seq: u32,
-    next_id: u16,
+    next_id: tcp_queue::IpIds,
     pub(crate) counters: TransportCounters,
     addresses: Vec<IpCidr>,
     #[cfg(feature = "autoconf")]
@@ -107,9 +109,7 @@ pub struct Context {
 impl Context {
     // Reserve a consecutive run for packets that will be segmented later.
     pub(crate) fn ipv4_id(&mut self, count: usize) -> u16 {
-        let first = self.next_id;
-        self.next_id = first.wrapping_add(count as u16);
-        first
+        self.next_id.reserve(count)
     }
     pub(crate) fn initial_sequence(&mut self, local: SocketAddr, peer: SocketAddr) -> u32 {
         self.seq = self.seq.wrapping_add(65537);
@@ -190,7 +190,7 @@ impl Interface {
                 sack: true,
                 mtu: 1500,
                 seq: 0,
-                next_id: serial as u16,
+                next_id: tcp_queue::IpIds::Local(serial as u16),
                 now,
                 config,
                 counters: TransportCounters::default(),
