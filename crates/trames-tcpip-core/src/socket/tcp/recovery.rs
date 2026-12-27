@@ -187,6 +187,7 @@ impl Socket {
             .ack(t.ack, dup && sacks.iter().all(|&(a, b)| a == b), dsack)
         {
             self.path.loss(self.tx.flight.max(self.path.cwnd), false);
+            self.ecn.reduced(self.tx.next());
             recovering = true;
         }
         if let Some(end) = self.tx.recovery
