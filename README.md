@@ -97,6 +97,7 @@ The controller uses integer gains, ten delivery rounds for bandwidth and ten sec
 - TCP uses ICMPv4 Fragmentation Needed and ICMPv6 Packet Too Big quotes for the outstanding sequence space. A smaller valid MTU triggers immediate resegmentation without a congestion penalty. The flow rechecks the link limit after ten minutes, on use. A matching error can fail a pending open. Established sockets retain transient errors until the next advancing ACK or timeout.
 - UDP keeps the most recent destination MTU per socket. Use `send_slice_at` for a synchronous size check before enqueuing a DF datagram. On devices that own egress fragmentation the embedding router applies the MTU. Error observers receive the ICMP type, code, parameter and available quoted bytes.
 - `tcp::KeepAlive` configures idle time, probe interval and count separately. User timeouts bound blocked writes, and override the keepalive count at retry time. The default established data retry horizon is 924.6 seconds, checked on retransmission. A responding zero-window peer can stay blocked indefinitely without a user timeout. Idle sockets with no keepalive still require no timer.
+- Zero-window probes start at the greater of 200 ms and the path RTO. They back off to 120 seconds even when a controlled local link uses a shorter data retransmission timer. A smaller user timeout still bounds a blocked write.
 - Negotiated TCP timestamps provide PAWS and delayed ACK timestamp selection. IPv6 source fragmentation and reassembly support Hop-by-Hop, Destination Options and Routing headers with no segments left. Unknown mandatory options, active source routes and jumbograms are outside the supported set.
 
 ## Architecture
@@ -266,8 +267,16 @@ Run unit tests, integration suites, and strict Clippy locally:
 cargo test --locked --workspace
 cargo test --locked --workspace --all-features
 TRAMES_TCP_SWEEP=50000 cargo test --locked --release --test streams extended_recovery_sweep -- --ignored
+cargo test --locked --release --test streams sequence_space_wrap_and_orderly_teardown -- --ignored
 cargo clippy --locked --workspace --all-features --all-targets -- -D warnings
 ```
+
+The [endurance fixture](crates/trames-tcpip-core/tests/streams/endurance.rs)
+advances a virtual clock past the PAWS idle interval and through a 32-bit
+timestamp rollover. The longer test transfers more than 4 GiB **each way**
+on both IPv4/CUBIC and IPv6/BBR connections, checking payloads, sequence
+numbers, acknowledgements, half-close and timer retirement. It uses bounded
+buffers. The elapsed test time does not represent days of real uptime.
 
 ### Linux Kernel TUN Interoperability
 

@@ -117,7 +117,7 @@ impl Socket {
             && !self.tx.outstanding()
         {
             self.tx.stall.get_or_insert(now);
-            self.tx.blocked.get_or_insert(now + self.path.rto());
+            self.tx.blocked.get_or_insert(now + self.persist_interval());
         }
         let mut at = self.ack_due;
         let ready = self.tx.resend || self.data_ready(now);
@@ -365,9 +365,7 @@ impl Socket {
                 // The peer's current ACK supplies a fresh advertised window.
                 seq = self.tx.una.wrapping_sub(1);
                 self.live.persist_backoff = (self.live.persist_backoff + 1).min(17);
-                let wait = (self.path.rto() * (1 << self.live.persist_backoff))
-                    .min(Duration::from_secs(120));
-                self.tx.blocked = Some(now + wait);
+                self.tx.blocked = Some(now + self.persist_interval());
             } else {
                 if paced && (new_probe || self.data_ready(now)) {
                     new_data = true;
