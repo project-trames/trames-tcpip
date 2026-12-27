@@ -28,6 +28,7 @@ use core::net::{IpAddr, SocketAddr};
 pub use ecn::EcnMode;
 pub use mtu::MtuDiscovery;
 use receive::Receive;
+pub use sack::RackOptions;
 pub use timers::KeepAlive;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]

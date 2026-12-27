@@ -204,7 +204,9 @@ impl Socket {
                 .detect(now, mss, self.path.srtt, self.tx.recovery.is_some());
         if dup && flight != 0 && dsack.is_none() {
             self.tx.dup = self.tx.dup.saturating_add(1);
-            if self.tx.dup == 3 && self.tx.recovery.is_none() && self.tx.scoreboard.allow_dup_ack()
+            if self.tx.dup == 3
+                && self.tx.recovery.is_none()
+                && (!self.sack || self.tx.scoreboard.allow_dup_ack())
             {
                 losses |= self.tx.scoreboard.mark_head(mss);
             }

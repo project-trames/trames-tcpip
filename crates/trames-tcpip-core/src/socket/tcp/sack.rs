@@ -35,8 +35,28 @@ pub(super) struct Delivery {
     pub rtt: Option<u64>,
 }
 
+/// RACK reordering policy. Both switches default to false.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct RackOptions {
+    /// Keep the allowance at a quarter minimum RTT after DSACK.
+    pub static_window: bool,
+    /// Require time evidence even after three selective acknowledgments.
+    /// Traditional duplicate ACK recovery remains available without SACK.
+    pub time_only: bool,
+}
+
+impl Socket {
+    pub fn set_rack_options(&mut self, options: RackOptions) {
+        self.tx.scoreboard.options = options;
+    }
+    pub fn rack_options(&self) -> RackOptions {
+        self.tx.scoreboard.options
+    }
+}
+
 #[derive(Debug, Default)]
 pub(super) struct Scoreboard {
+    options: RackOptions,
     runs: VecDeque<Run>,
     // SACK ranges are compacted even when sent in different polls.
     blocks: usize,
@@ -131,7 +151,7 @@ impl Scoreboard {
 
     pub fn duplicate(&mut self, una: u32, next: u32) {
         self.reordered = true;
-        if self.round.is_none_or(|end| !after(end, una)) {
+        if !self.options.static_window && self.round.is_none_or(|end| !after(end, una)) {
             self.extra = self.extra.saturating_add(1);
             self.persist = 16;
             self.round = Some(next);
@@ -264,13 +284,20 @@ impl Scoreboard {
         let Some(latest) = self.recent else {
             return false;
         };
-        let allowance = if !self.reordered && (recovery || self.sacked >= 3 * mss) {
+        let extra = if self.options.static_window {
             0
         } else {
-            (self.min_rtt * (1 + u64::from(self.extra)))
-                .div_ceil(4)
-                .clamp(1, srtt.max(1))
+            self.extra
         };
+        let allowance =
+            if !self.reordered && (recovery || !self.options.time_only && self.sacked >= 3 * mss) {
+                0
+            } else {
+                (self.min_rtt * (1 + u64::from(extra)))
+                    .div_ceil(4)
+                    .clamp(1, srtt.max(1))
+            };
+        let fast = self.allow_dup_ack();
         let mut changed = false;
         let mut bytes = 0;
         let mut blocks = 0;
@@ -284,7 +311,7 @@ impl Scoreboard {
                 continue;
             }
             let at = r.sent + Duration::from_millis(self.rtt + allowance);
-            if at <= now || !self.reordered && !r.retried && (bytes > 2 * mss || blocks >= 3) {
+            if at <= now || fast && !r.retried && (bytes > 2 * mss || blocks >= 3) {
                 r.status = Status::Lost;
                 self.lost += r.len();
                 changed = true;
@@ -309,7 +336,7 @@ impl Scoreboard {
         true
     }
     pub fn allow_dup_ack(&self) -> bool {
-        !self.reordered
+        !self.options.time_only && !self.reordered
     }
 }
 
@@ -386,5 +413,25 @@ mod tests {
         }
         assert!(!s.detect(now, 1000, 20, false));
         assert_eq!(s.timer, Some(Instant::from_millis(25)));
+    }
+
+    #[test]
+    fn time_only_waits_for_the_static_allowance_even_after_a_full_sack_train() {
+        let mut s = Scoreboard {
+            options: RackOptions {
+                static_window: true,
+                time_only: true,
+            },
+            ..Scoreboard::default()
+        };
+        s.sent(0, 5000, Instant::ZERO);
+        let now = Instant::from_millis(20);
+        s.update(now, 0, 5000, &[(1000, 5000)]);
+        assert!(!s.detect(now, 1000, 20, false));
+        assert_eq!(s.timer, Some(Instant::from_millis(25)));
+        s.duplicate(0, 5000);
+        assert!(!s.detect(now, 1000, 20, false));
+        assert_eq!(s.timer, Some(Instant::from_millis(25)));
+        assert!(s.detect(Instant::from_millis(25), 1000, 20, false));
     }
 }
