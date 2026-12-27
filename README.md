@@ -323,6 +323,34 @@ TRAMES_TCP_BBR=1 unshare -Urn python3 -I tests/linux-interop.py target/release/e
 Omit `TRAMES_TCP_BBR` for CUBIC. An isolated VM can also run this command
 inside a privileged network namespace when user namespaces are unavailable.
 
+### 0.5 integration results
+
+Upgrading from 0.1.1? The [migration notes](validation/0.5/migration.md)
+cover packet metadata, exhaustive matches, callbacks and two changes in
+TCP timer scheduling.
+
+The [0.5 validation report](validation/0.5/README.md) covers the tested
+source revisions, reproduction commands, packet captures, delayed Linux
+links and the limitations of each measurement.
+
+- **packetdrill** — Native Linux, Linux KVM, macOS Hosted and macOS HVF
+  Guest each passed 314 IPv4/IPv6 scenarios. All four rejected the
+  intentional UDP length mismatch. One Guest timing miss passed on a
+  complete rerun at the original tolerance.
+- **gVisor ARM64 sockets** — Of 3,614 transport and socket cases, 3,526
+  passed, 86 skipped and two timed out. The two passed both individually
+  and in a group at the same timeout. The counts exclude the earlier
+  device-only tests.
+- **Long writes** — A separate 16-case comparison found identical payloads
+  and segment boundaries. Linux set PSH on an additional full segment.
+  See the [single-write results](validation/0.5/single-write.csv).
+- **Portability** — Native ARM64 and 32-bit WASI now match in all 12
+  simulated bottleneck cases. CI also builds the library for Cortex-M
+  targets with and without pointer atomics.
+- **Sustained traffic** — A [one-hour dual-stack TUN run](validation/0.5/README.md#sustained-linux-traffic)
+  verified 494.28 GB of TCP payload across both directions while also
+  serving 29,458 short TCP connections and 117,832 UDP echo checks.
+
 ### Earlier external conformance results in Trames Runtime
 
 These measurements predate the 0.5 workspace. They describe the integration at the time of the run.
