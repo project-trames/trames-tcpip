@@ -180,3 +180,49 @@ fn queue_growth_needs_consumption_and_respects_explicit_buffer_locks() {
     assert_eq!(a.socket().buffer_limit(false), 4096);
     assert_eq!(b.socket().buffer_limit(true), 4096);
 }
+
+#[test]
+fn a_scaled_autotune_ceiling_cannot_strand_the_last_bytes_of_an_advertised_window() {
+    for gso in [0, 65535] {
+        let (mut a, mut b) = pair(false, 65536);
+        for e in [&mut a, &mut b] {
+            e.socket().set_buffer_autotune(true, Some(4 * 1024 * 1024));
+            e.socket().set_timestamps(true);
+            e.socket().set_quick_ack(true);
+        }
+        a.socket().resize_owned_buffer(false, 65536);
+        a.socket().set_buffer_autotune(false, Some(4 * 1024 * 1024));
+        a.socket().set_nagle_enabled(false);
+        a.link.gso = gso;
+        a.send(&mut b, 0);
+        b.send(&mut a, 1);
+        a.send(&mut b, 2);
+        b.send(&mut a, 3);
+        b.socket().leave_accept_queue();
+        a.socket().send_slice(&vec![42; 65536]).unwrap();
+        for i in 0..30 {
+            a.send(&mut b, 10 + i * 2);
+            b.send(&mut a, 11 + i * 2);
+        }
+        assert_eq!(
+            b.socket().recv_queue(),
+            65536,
+            "gso={gso} sender info={:?} receiver info={:?}",
+            a.socket().transport_info(),
+            b.socket().transport_info()
+        );
+        assert!(
+            a.socket().buffer_limit(false) > 65536,
+            "gso={gso}, sender={:?}",
+            a.socket().transport_info()
+        );
+        a.socket().send_slice(b"end").unwrap();
+        a.send(&mut b, 81);
+        assert!(b.link.rx.is_empty());
+        b.socket().discard_received(65536).unwrap();
+        b.send(&mut a, 82);
+        a.send(&mut b, 83);
+        b.poll(84);
+        assert_eq!(b.socket().peek(3).unwrap(), b"end");
+    }
+}

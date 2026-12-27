@@ -173,10 +173,10 @@ impl Socket {
         self.tx.una = t.ack;
         let bytes = n.min(self.tx.flight);
         self.tx.flight -= bytes;
-        self.tune_send();
-        self.tx.data.drain(..bytes);
         self.path
             .ack(t.ack, if recovering || marked { 0 } else { bytes }, cx.now);
+        self.tune_send();
+        self.tx.data.drain(..bytes);
         if n > bytes {
             self.tx.fin = false;
             match self.state {

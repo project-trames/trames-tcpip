@@ -122,7 +122,17 @@ impl Receive {
     }
     pub fn window(&self, syn: bool) -> u16 {
         let scale = if syn { 0 } else { self.shift };
-        let free = self.available() >> scale;
+        let available = self.available();
+        let free = if let Some(maximum) = self.autotune {
+            // A fractional scale unit can strand the tail of a full write.
+            // Round only remaining space in the nominal budget, and only
+            // within the caller's hard ceiling and TCP_WINDOW_CLAMP. Never
+            // round the last advertisement or extend credit cumulatively.
+            let hard = maximum.min(self.clamp).saturating_sub(self.data.len());
+            available.div_ceil(1 << scale).min(hard >> scale)
+        } else {
+            available >> scale
+        };
         // Rounding the remaining credit up on *every* ACK grants new
         // bytes forever to a sender writing less than one scale unit.
         // Remember the old right edge locally even when it cannot be
@@ -312,6 +322,7 @@ impl Receive {
         delta != 0
             || self.tail - before != t.payload.len() as u64
             || self.credit == 0
+            || self.data.len() >= self.budget
             || t.has(FIN | URG)
             || !self.gaps.is_empty()
     }
@@ -370,5 +381,37 @@ mod tests {
         rx.resize(24);
         assert!(rx.window_update(1460));
         assert_eq!(rx.window(false), 1);
+    }
+
+    #[test]
+    fn scaling_rounds_only_the_nominal_space_and_never_the_previous_grant() {
+        for (cap, clamp) in [(65536, usize::MAX), (131072, 65536), (131072, usize::MAX)] {
+            let mut rx = Receive::new(17);
+            rx.start(100);
+            rx.autotune(Some(cap));
+            rx.set_limit(clamp);
+            rx.shift = 3;
+            rx.advertised(rx.window(false), false);
+            for sent in 0..24 {
+                assert!(rx.credit + sent <= 24);
+                let packet = Tcp {
+                    seq: rx.ack(),
+                    payload: b"x",
+                    ..Tcp::default()
+                };
+                assert!(rx.in_window(packet));
+                rx.accept(packet, 0);
+                rx.advertised(rx.window(false), false);
+            }
+            assert_eq!(rx.credit, 0);
+            assert_eq!(rx.window(false), 0);
+        }
+        let mut rx = Receive::new(17);
+        rx.autotune(Some(22));
+        rx.shift = 3;
+        assert_eq!(rx.window(false), 2);
+        rx.autotune(Some(29));
+        rx.set_limit(20);
+        assert_eq!(rx.window(false), 2);
     }
 }
