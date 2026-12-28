@@ -45,6 +45,8 @@ jobs:
         run: |
           cargo test --release --locked --test streams extended_recovery_sweep -- --ignored
           cargo test --release --locked --test streams sequence_space_wrap_and_orderly_teardown -- --ignored
+      - name: Check staggered starts, sustained sharing, capacity changes and loss
+        run: cargo test --release --locked --test streams high_bdp -- --ignored
       - name: Check 32-bit WASI and compare paced flows with native results
         run: bash validation/check-width.sh
       - name: Check minimum supported Rust

@@ -74,9 +74,18 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("file", type=Path, help="new file with --binaries, otherwise an existing run")
     parser.add_argument("--binaries", type=Path, nargs=2, metavar=("OLD", "NEW"))
-    parser.add_argument("--bbr-loss", action="store_true", help="20 pairs with faults only on the 48 Mbit/s echoes")
+    parser.add_argument("--versions", nargs=2, default=VERSIONS, metavar=("OLD", "NEW"))
+    repeat = parser.add_mutually_exclusive_group()
+    repeat.add_argument("--bbr-loss", action="store_true", help="20 pairs with faults only on the 48 Mbit/s echoes")
+    cases = {"-".join(map(str, profile)): profile for profile in PROFILES}
+    repeat.add_argument("--repeat-case", choices=cases, help="repeat a single profile for 20 pairs")
     args = parser.parse_args()
+    if args.versions[0] == args.versions[1]:
+        parser.error("provide distinct version labels")
+    VERSIONS = tuple(args.versions)
     profiles, pairs = ([BBR_LOSS], 20) if args.bbr_loss else (PROFILES, 6)
+    if args.repeat_case:
+        profiles, pairs = [cases[args.repeat_case]], 20
     if args.binaries:
         if args.binaries[0].samefile(args.binaries[1]):
             parser.error("provide two distinct ip_echo builds")

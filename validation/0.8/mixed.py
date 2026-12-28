@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run the same FIFO with 0.7 and 0.8 streams in both orders and two controls."""
+"""Run one FIFO with two local versions in both orders and two controls."""
 import argparse
 import csv
 import json
@@ -39,7 +39,7 @@ fn main() {
     let unequal = std::env::args().any(|arg| arg == "--unequal-rtt");
     let pairs = [[Reno, Reno], [Reno, Cubic], [Cubic, Reno], [Reno, Bbr], [Bbr, Reno]];
     let pairs: &[_] = if reno { &pairs } else { &new::PAIRS };
-    for versions in [["0.7", "0.8"], ["0.8", "0.7"], ["0.8", "0.8"], ["0.7", "0.7"]] {
+    for versions in [[OLD, NEW], [NEW, OLD], [NEW, NEW], [OLD, OLD]] {
         if (reno || unequal) && versions[0] != versions[1] { continue; }
         println!("versions={},{}", versions[0], versions[1]);
         for &[mbps, rtt, depth, tick, stagger, first, second] in PATHS {
@@ -49,11 +49,11 @@ fn main() {
             for &modes in pairs {
                 let case = fifo::Case { modes, mbps, rtt, depth, tick, stagger, windows };
                 let mut flows = [0, 1].map(|id| {
-                    let make = if versions[id] == "0.7" { old::make } else { new::make };
+                    let make = if versions[id] == OLD { old::make } else { new::make };
                     make(modes[id], id, case.delay(), [first, second][id])
                 });
                 let [a, b] = &mut flows;
-                case.run([a.as_mut(), b.as_mut()], |_, _| {});
+                case.run_profile([a.as_mut(), b.as_mut()], PROFILE, |_, _| {}, |_,_,_,_| {});
             }
         }
     }
@@ -61,9 +61,9 @@ fn main() {
 """
 
 
-def paths(reno, sustained, unequal):
-    if reno and not sustained:
-        # Run Reno on every path, clock and start offset from the short tests.
+def paths(all_paths, sustained, unequal):
+    if all_paths and not sustained:
+        # Run every path, clock and start offset from the short tests.
         with Path(__file__).with_name("flows.csv").open(newline="") as f:
             keys = ("capacity_Mbps", "rtt_ms", "queue_bdp", "tick_us", "stagger_ms")
             rows = sorted({tuple(int(row[k]) for k in keys) for row in csv.DictReader(f)})
@@ -80,11 +80,23 @@ def paths(reno, sustained, unequal):
     return "const PATHS: &[[u64; 7]] = &" + json.dumps(paths) + ";\n"
 
 
+def version(repo):
+    meta = subprocess.check_output(["cargo", "metadata", "--offline", "--locked",
+                                    "--format-version", "1", "--no-deps"], cwd=repo)
+    versions = {p["version"] for p in json.loads(meta)["packages"]}
+    value, = versions
+    return json.dumps(value.removesuffix(".0"))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("previous", type=Path, help="workspace extracted from v0.7.0")
+    parser.add_argument("previous", type=Path, help="previous workspace")
+    parser.add_argument("--current", type=Path, default=ROOT, help="second workspace, default this checkout")
+    parser.add_argument("--defaults", action="store_true", help="leave each version's pacing policy unchanged")
+    parser.add_argument("--profile", choices=("constant", "step", "loss"), default="constant")
     parser.add_argument("--sustained", action="store_true", help="measure ten 12-second intervals")
     selection = parser.add_mutually_exclusive_group()
+    selection.add_argument("--all-paths", action="store_true", help="extend the short comparison to all 48 paths")
     selection.add_argument("--reno", action="store_true", help="compare Reno pairs within each version")
     selection.add_argument("--unequal-rtt", action="store_true", help="compare unequal RTTs within each version")
     args = parser.parse_args()
@@ -92,17 +104,28 @@ def main():
     side = streams[:streams.index("fn segment(")]
     fixture = (TESTS / "streams/bottleneck.rs").read_text()
     flow = fixture[fixture.index("const LIMIT:"):fixture.index("fn compete(")]
-    program = paths(args.reno, args.sustained, args.unequal_rtt) + MAIN
+    if not args.defaults:
+        # Preserve the original opt-in comparison from the 0.8 report.
+        setter = "sender.socket().set_congestion_control(mode);"
+        assert flow.count(setter) == 1
+        flow = flow.replace(setter, setter + "\n        sender.socket().set_pacing(true);")
+    old, new = version(args.previous), version(args.current)
+    if old == new:
+        parser.error("need two distinct workspace versions")
+    program = f"const OLD: &str = {old}; const NEW: &str = {new};\n"
+    program += f"const PROFILE: fifo::Profile = fifo::Profile::{args.profile.title()};\n"
+    program += paths(args.reno or args.all_paths, args.sustained, args.unequal_rtt) + MAIN
     with tempfile.TemporaryDirectory() as work:
         root = Path(work)
         cargo = '[package]\nname="contend"\nversion="0.0.0"\nedition="2024"\n[workspace]\n[dependencies]\n'
-        for alias, repo in [("previous", args.previous), ("trames-tcpip-core", ROOT)]:
+        for alias, repo in [("previous", args.previous), ("trames-tcpip-core", args.current)]:
             path = json.dumps(str(repo.resolve() / "crates/trames-tcpip-core"))
             cargo += f'{alias}={{package="trames-tcpip-core",path={path}}}\n'
         (root / "Cargo.toml").write_text(cargo)
         src = root / "src"
         src.mkdir()
-        (src / "fifo.rs").write_text((TESTS / "streams/bottleneck/fifo.rs").read_text())
+        for name in ("fifo.rs", "service.rs"):
+            (src / name).write_bytes((TESTS / "streams/bottleneck" / name).read_bytes())
         endpoint = side + ENDPOINT + flow.replace("const PAIRS:", "pub(super) const PAIRS:")
         (src / "old.rs").write_text("use previous as trames_tcpip_core;\n" + endpoint)
         (src / "new.rs").write_text(endpoint)
