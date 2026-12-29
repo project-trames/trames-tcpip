@@ -12,6 +12,16 @@ pub enum Mode {
     Exclude,
 }
 
+/// Treatment of any-source requests for addresses in the default SSM ranges.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SsmPolicy {
+    /// Require explicit sources for 232/8 and ff3x::/32.
+    #[default]
+    RequireSources,
+    /// Allow EXCLUDE too, matching Linux's general-purpose socket API.
+    AllowAnySource,
+}
+
 /// One listener's interest, or the union of several listeners' interests.
 /// The default (empty INCLUDE) means no interest.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -47,8 +57,14 @@ impl Filter {
     /// Validate one link's group and source address families. All-hosts
     /// subscriptions and node-local groups are allowed but never advertised.
     pub fn validate(&self, group: IpAddr) -> Result<()> {
+        self.validate_with_policy(group, SsmPolicy::RequireSources)
+    }
+    /// Validate an aggregate using the same policy as its link.
+    pub fn validate_with_policy(&self, group: IpAddr, policy: SsmPolicy) -> Result<()> {
         if !group.is_multicast()
-            || source_specific(group) && self.mode == Mode::Exclude
+            || policy == SsmPolicy::RequireSources
+                && source_specific(group)
+                && self.mode == Mode::Exclude
             || matches!(group,IpAddr::V6(a) if matches!(a.octets()[1]&15,0|15))
             || self
                 .sources

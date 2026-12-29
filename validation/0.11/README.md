@@ -1,9 +1,9 @@
 # 0.11 multicast host validation
 
 The local run on 2026-12-29 used macOS and an arm64 Linux 7.0 guest.
-Both all-feature workspace runs passed 223 tests with 11 opt-in tests
+Both all-feature workspace runs passed 224 tests with 11 opt-in tests
 ignored. The macOS default run passed 163 with the same 11 ignored.
-The new coverage comprises 17 core tests with all features and 3 wire tests.
+The new coverage comprises 18 core tests with all features and 3 wire tests.
 The Rust 1.88 all-target check, Clippy with warnings denied, rustdoc,
 freestanding checks and the repository's WASI width check passed.
 

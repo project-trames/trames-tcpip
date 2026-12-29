@@ -48,7 +48,10 @@ on `Interface` are useful for raw sockets and aggregate with UDP interests.
   `Filter::exclude` allows the complement. An empty exclusion joins all
   sources. Duplicates collapse. A filter update replaces the previous
   interest atomically. For source-specific groups in `232/8` or `ff3x::/32`
-  use INCLUDE with explicit sources.
+  use INCLUDE with explicit sources. An embedder that needs Linux-style
+  any-source joins in those ranges can construct a standalone `Host` with
+  `Host::with_ssm_policy(seed, SsmPolicy::AllowAnySource)`. UDP sockets
+  managed by `Interface` keep the stricter source requirement.
 - All interested sockets on a port can receive a datagram, including
   sockets sharing a reuse group. Matching checks the bind, peer and device.
   The default `multicast_all` allows delivery to an otherwise matching

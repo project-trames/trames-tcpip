@@ -16,7 +16,7 @@ use alloc::{
     vec::Vec,
 };
 use core::net::{IpAddr, Ipv4Addr, Ipv6Addr};
-pub use filter::{Filter, Mode, source_specific};
+pub use filter::{Filter, Mode, SsmPolicy, source_specific};
 use group::Group;
 
 /// Groups listened to permanently, with no membership reports.
@@ -135,6 +135,7 @@ pub enum Dispatch {
 
 /// Independent IGMP and MLD host state for one network link.
 pub struct Host {
+    policy: SsmPolicy,
     families: [Family; 2],
     groups: BTreeMap<IpAddr, Group>,
     due: BTreeSet<(Instant, IpAddr)>,
@@ -144,7 +145,12 @@ pub struct Host {
 impl Host {
     /// Supply a distinct timer seed for each link.
     pub fn new(seed: u64) -> Self {
+        Self::with_ssm_policy(seed, SsmPolicy::RequireSources)
+    }
+    /// Select how the embedding API treats any-source joins in SSM ranges.
+    pub fn with_ssm_policy(seed: u64, policy: SsmPolicy) -> Self {
         Self {
+            policy,
             families: [Family::new(false), Family::new(true)],
             groups: BTreeMap::new(),
             due: BTreeSet::new(),
@@ -221,7 +227,7 @@ impl Host {
     /// Replace the aggregate interest of all explicit listeners. Empty
     /// INCLUDE leaves the group. Implicit solicited-node listeners survive.
     pub fn set_filter(&mut self, now: Instant, group: IpAddr, filter: Filter) -> Result<()> {
-        filter.validate(group)?;
+        filter.validate_with_policy(group, self.policy)?;
         self.advance(now);
         if permanent(group) {
             return Ok(());
@@ -244,7 +250,7 @@ impl Host {
         filters: BTreeMap<IpAddr, Filter>,
     ) -> Result<()> {
         for (&ip, filter) in &filters {
-            filter.validate(ip)?;
+            filter.validate_with_policy(ip, self.policy)?;
         }
         self.advance(now);
         let gone: Vec<_> = self
@@ -335,7 +341,7 @@ impl Host {
     }
     pub(crate) fn reset(&mut self, seed: u64) {
         let legacy = self.legacy;
-        *self = Self::new(seed);
+        *self = Self::with_ssm_policy(seed, self.policy);
         self.legacy = legacy;
     }
     /// Move to a different link. Retain explicit subscriptions, discard

@@ -309,3 +309,17 @@ fn local_address_change_preserves_pending_source_withdrawal() {
     expect(&mut h, ms(1101), Kind::Allow, g, &[a]);
     expect(&mut h, ms(1101), Kind::Block, g, &[b]);
 }
+#[test]
+fn embedding_can_match_linux_any_source_joins_in_ssm_ranges() {
+    use trames_tcpip_core::multicast::SsmPolicy;
+    for g in [ip("232.1.2.3"), ip("ff32::123")] {
+        assert!(Host::new(5).set_filter(NOW, g, Filter::any()).is_err());
+        let mut host = Host::with_ssm_policy(5, SsmPolicy::AllowAnySource);
+        host.replace_filters(NOW, [(g, Filter::any())].into())
+            .unwrap();
+        expect(&mut host, NOW, Kind::ToExclude, g, &[]);
+        host.restart(ms(100), 7);
+        assert!(host.set_filter(ms(100), g, Filter::any()).is_ok());
+        assert!(host.set_filter(ms(100), g, Filter::exclude([g])).is_err());
+    }
+}
