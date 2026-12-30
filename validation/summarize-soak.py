@@ -8,12 +8,21 @@ import re
 import sys
 
 
+# Linux prints a sorted list of observed replies. Older logs used prose.
+# A dual-stack run drops two segments per family with --loss, zero otherwise.
+LINKS = ("TUN", "TAP with ARP and NDP", "TAP with ['ARP', 'NDP']",
+         "TAP with ['ARP', 'DHCP', 'NDP', 'RA']",
+         "TAP with ['ARP', 'DHCP', 'DHCPv6', 'NDP', 'RA']")
+
+
 def intervals(log, seconds):
-    if not re.search(r"^(TUN|TAP with ARP and NDP) interop complete, dropped \d+ TCP segments$",
-                     log, re.MULTILINE):
-        raise ValueError("missing final interoperability result")
+    lines = log.rstrip().splitlines()
+    if (not lines or any("interop complete" in line for line in lines[:-1])
+            or lines[-1] not in {f"{link} interop complete, dropped {n} TCP segments"
+                                 for link in LINKS for n in (0, 4)}):
+        raise ValueError("expected one final dual-stack interoperability result")
     rows = []
-    for line in log.splitlines():
+    for line in lines[:-1]:
         if not line.startswith("soak "):
             continue
         match = re.fullmatch(

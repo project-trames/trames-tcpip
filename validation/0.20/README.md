@@ -163,3 +163,21 @@ python3 validation/0.20/recovery.py base.csv --collect linux19 windows19 mac19
 python3 validation/0.20/recovery.py current.csv --collect linux20 windows20 mac20 --baseline base.csv
 python3 validation/0.20/recovery.py validation/0.20/cross.csv --baseline validation/0.20/recovery.csv
 ```
+
+## Linux dual-stack soak logs
+
+Use an isolated Linux network namespace with iproute2 and /dev/net/tun.
+The [validator](../summarize-soak.py) checks cumulative bytes, the short
+connection schedule, RSS, duration and a single completion line after all
+samples. Both plain TUN and TAP with ARP and NDP are supported, including
+the complete dual-stack autoconfiguration reply sets. Redirect the output
+of a single run to each file. Check the process status as well.
+
+```sh
+set -eu
+cargo build --release --locked --example ip_echo --features autoconf
+unshare -Urn python3 -I tests/linux-interop.py target/release/examples/ip_echo \
+  --tap --loss --concurrent --ecn --blackhole --offload --soak-seconds 60 > tap.log
+python3 validation/summarize-soak.py tap.log --seconds 60 > tap.csv
+python3 -I validation/0.20/test_soak.py
+```
