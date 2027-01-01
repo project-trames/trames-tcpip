@@ -61,3 +61,20 @@ jobs:
           cargo check --workspace --locked --lib --all-features --target x86_64-unknown-none
           cargo check --workspace --locked --lib --all-features --target thumbv6m-none-eabi
           cargo check --workspace --locked --lib --all-features --target thumbv7em-none-eabihf
+
+  api:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check default and all-feature APIs against the published baseline
+        env:
+          CARGO_PROFILE_RELEASE_OPT_LEVEL: "1"
+        run: |
+          rustup update stable --no-self-update
+          rustup default stable
+          cargo install --locked cargo-semver-checks --version 0.52.0
+          sh .github/check-api.sh
