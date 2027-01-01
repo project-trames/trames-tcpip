@@ -1,0 +1,20 @@
+[workspace]
+resolver = "3"
+
+[package]
+name = "trames-tcpip-tokio"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+license = "Apache-2.0 OR MIT"
+repository = "https://github.com/project-trames/trames-tcpip"
+description = "Tokio streams, listeners and datagrams over a user-provided IP link"
+readme = "README.md"
+
+[dependencies]
+trames-tcpip-core = { path = "../../crates/trames-tcpip-core", version = "0.21", default-features = false }
+tokio = { version = "1.54", features = ["rt", "sync", "time", "macros", "io-util"] }
+getrandom = "0.4"
+
+[dev-dependencies]
+tokio = { version = "1.54", features = ["rt-multi-thread", "test-util"] }
